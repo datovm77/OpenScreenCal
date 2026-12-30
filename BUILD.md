@@ -26,3 +26,5 @@ Copy-Item $apk dist/SoftCalCamera-1.0-arm64.apk
 Windows 运行 dist/Soft Color Calibrator/SoftColorCalibrator.exe，保留整个目录。发布包需附 LICENSE、第三方声明和对应源码。优先使用上列显式命令。原 build.bat 仍沿用上游专用 %USERPROFILE%\Android 布局并生成自有密钥，不是这次构建所用的命令。未配置私有签名时 APK 使用开发证书。与其他签名的同包名应用不能覆盖安装。不要发布调试证书版本或提交密钥。
 
 Android 工程独立于 slnx。若更换 ABI，请相应调整 RuntimeIdentifier、输出目录及签名验证。其他 ABI 尚未验证。
+
+[Windows 自动构建示例](docs/windows-ci.yml.example) 包含与本地构建对应的命令。本仓库当前未启用该工作流。
