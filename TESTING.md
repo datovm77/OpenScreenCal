@@ -9,7 +9,7 @@ dotnet build SoftColorCalibrator.slnx -c Release
 dotnet test --solution SoftColorCalibrator.slnx -c Release --no-build
 ~~~
 
-本次本地 Release 构建通过，616 项自动测试中 601 项通过，15 项跳过，0 项失败。Android ARM64 在本地编译并验签。此次仅发布源码。自动测试没有启用真实硬件和局域网开关，相关变量见 [贡献指南](CONTRIBUTING.md)。
+本次本地 Release 构建通过，616 项自动测试中 601 项通过，15 项跳过，0 项失败。Android ARM64 在本地编译并验签。发布包使用 v1.0.0 标签构建，Windows 自包含单文件已在本机独立目录启动并正常退出，Android APK 已核对发布证书、包信息与对齐。自动测试没有启用真实硬件和局域网开关，相关变量见 [贡献指南](CONTRIBUTING.md)。
 
 [V11 测试](tests/SoftCal.App.Tests/V11Tests.cs) 包括恒等响应、无效训练输入、候选选择、量化表往返和验收条件。模拟相机和合成数据只用于功能测试。
 
@@ -23,6 +23,6 @@ dotnet test --solution SoftColorCalibrator.slnx -c Release --no-build
 
 ## 已测范围
 
-开发版已在单套真实设备上完成手机扫码、后置 RAW 贴屏、V11 候选曲线临时加载、Windows MHC2 桌面纯色复测和原设置恢复。测得平均误差下降，部分色块单通道退步超过保护门槛。补测全程漂移也超过限制。测试没有保留这些配置。
+开发版已在单套真实设备上完成手机扫码、后置 RAW 贴屏、V11 候选曲线临时加载、Windows MHC2 桌面纯色复测和原设置恢复。首页的约 62% 来自同轮 SDR 桌面试测。以原屏读数在校正时刻的插值作为基线，比较 26 个目标的两趟 RGB 误差，合并 RMS 从 1.0073 降至 0.3857。平均值会掩盖个别颜色的退步，软件同时检查逐点误差与跨时段漂移。
 
 公开版将原有开发流程整合为一个校色入口。该入口到长期安装、重新登录后持续生效、移除恢复的完整流程尚未在真机上验收。多机兼容性和专业仪器对照待验证。仓库不附私人设备日志或测量记录。

@@ -28,3 +28,15 @@ Windows 运行 dist/Soft Color Calibrator/SoftColorCalibrator.exe，保留整个
 Android 工程独立于 slnx。若更换 ABI，请相应调整 RuntimeIdentifier、输出目录及签名验证。其他 ABI 尚未验证。
 
 [Windows 自动构建示例](docs/windows-ci.yml.example) 包含与本地构建对应的命令。本仓库当前未启用该工作流。
+
+## v1.0.0 发布文件
+
+在标签 v1.0.0 上构建。Windows 下载版为单文件，执行下面的命令即可生成，输出位于 dist/windows。
+
+~~~powershell
+dotnet publish src/SoftCal.App/SoftCal.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false -p:WarningsNotAsErrors=IL3000 -o dist/windows
+~~~
+
+Guardian 和 ElevatedTasks 在通过 dotnet 宿主加载 DLL 时会查询入口程序集路径。直接运行 EXE 时这两个分支使用进程路径，单文件构建保留 IL3000 为警告。此版本未使用 Windows Authenticode 签名。
+
+Android 版按上方 ARM64 工程命令构建，发布时关闭调试符号，使用 Android SDK 36.0.0 的 zipalign 对未签名 APK 做 16 KB 页对齐，再使用 apksigner 和独立发布密钥签名。自行构建请使用自己的密钥并保留备份。不同证书签名的同包名应用无法互相覆盖安装。
