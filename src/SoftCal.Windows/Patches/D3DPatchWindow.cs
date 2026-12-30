@@ -36,6 +36,8 @@ public sealed record PatchWindowOptions
     /// screen's total light the same (<see cref="SoftCal.Core.Measurement.ConstantLight"/>). Patches with a layout of
     /// their own, and the placement target, stay as they are.</summary>
     public bool ConstantLight { get; init; }
+
+    public Action<byte[], int, int>? DrawGuide { get; init; }
 }
 
 /// <summary>How the display time of a patch was obtained.</summary>
@@ -130,6 +132,7 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
         _options = options;
         _wndProc = WindowProc;
         _thread = new Thread(ThreadMain) { IsBackground = true, Name = "SoftCal patch window " + deviceName };
+        if (options.DrawGuide is not null) _thread.SetApartmentState(ApartmentState.STA);
     }
 
     /// <summary>GDI name of the monitor the window covers.</summary>
@@ -489,6 +492,7 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
     private void Upload(PatchSpec patch)
     {
         PatchRasterizer.Render(patch, Width, Height, _pixels, LayoutOf(patch));
+        _options.DrawGuide?.Invoke(_pixels, Width, Height);
         _context!.UpdateSubresource(new ReadOnlySpan<byte>(_pixels), _patchTexture!, 0, (uint)(Width * 4), 0, null);
         _current = patch;
         if (_watch is { } watch)

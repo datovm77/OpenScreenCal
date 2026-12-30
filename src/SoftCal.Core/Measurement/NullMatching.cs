@@ -65,7 +65,10 @@ public sealed record NullRepeat(
     Vec3 Upper,
     Vec3 MatchedCodePerChannel,
     Vec3 MatchedCodeErrorPerChannel = default,
-    IReadOnlyList<ChannelBracket>? ChannelBrackets = null);
+    IReadOnlyList<ChannelBracket>? ChannelBrackets = null)
+{
+    public int? UpperCode { get; init; }
+}
 
 /// <summary>Result of matching a solid level against a reference patch.</summary>
 public sealed record NullResult(
@@ -81,6 +84,9 @@ public sealed record NullResult(
     int ReadingCount,
     int MovementRetries = 0)
 {
+    /// <summary>For a direct solid-white reference, its independent shutter time in seconds.</summary>
+    public double? ReferenceSeconds { get; init; }
+
     /// <summary>Mean matched code per channel (R, G, B) from the same readings, for gray balance.</summary>
     public Vec3 MatchedCodePerChannel => Repeats.Aggregate(Vec3.Zero, (s, r) => s + r.MatchedCodePerChannel) / Repeats.Count;
 
@@ -311,6 +317,8 @@ public sealed class NullMatcher(MeasurementRig rig)
                         p = await ReadPalindromeAsync(a).ConfigureAwait(false);
                     }
 
+                    if (_rig.Contact && p.ReferenceChange > o.MovementTolerance)
+                        throw new MeasurementException("Phone moved during channel measurement. Reposition and retry.");
                     foreach (var c in channels)
                     {
                         var (m, e) = (p.Crossing(c), p.CrossingError(c));
@@ -341,6 +349,9 @@ public sealed class NullMatcher(MeasurementRig rig)
                 continue;
             }
 
+            if (_rig.Contact && p.ReferenceChange > o.MovementTolerance)
+                throw new MeasurementException("Phone moved during gray measurement. Reposition and retry.");
+
             var matched = NullMath.Interpolate(lower, Pick(p.Reference), Pick(p.Low), Pick(p.High));
             if (shifts < 6 && matched < lower - 0.5 && lower > o.MinCode)
             {
@@ -359,6 +370,14 @@ public sealed class NullMatcher(MeasurementRig rig)
             double[] codes = [p.Crossing(0), p.Crossing(1), p.Crossing(2)];
             double[] errors = [p.CrossingError(0), p.CrossingError(1), p.CrossingError(2)];
             var brackets = o.BracketEveryChannel ? await BracketChannelsAsync(lower, codes, errors).ConfigureAwait(false) : [];
+            if (_rig.Contact && (!(Pick(p.High) > Pick(p.Low)) || !double.IsFinite(matched) ||
+                matched < lower - 1 || matched > lower + 2 ||
+                (o.BracketEveryChannel && errors.Any(e => !double.IsFinite(e) || e > 2.0))))
+            {
+                if (++movements <= o.MovementRetries) continue;
+                throw new MeasurementException("Gray steps cannot be resolved. Reduce flicker or switch camera.");
+            }
+
             repeats.Add(new NullRepeat(
                 lower,
                 matched,

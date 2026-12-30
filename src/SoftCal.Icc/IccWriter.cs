@@ -37,7 +37,7 @@ public static class IccWriter
 
         if (profile.Hardware is { } hardware)
         {
-            tags.Add(("lumi", XyzTag(new Xyz(0, hardware.PeakNits, 0))));
+            tags.Add(("lumi", XyzTag(new Xyz(0, hardware.FullNits ?? hardware.PeakNits, 0))));
             tags.Add(("MHC2", HardwareTag(hardware)));
         }
 

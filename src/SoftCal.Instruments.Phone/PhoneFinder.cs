@@ -171,6 +171,18 @@ public sealed class PhoneFinder : IDisposable
 /// <summary>A phone's address as typed ("192.168.1.23", "192.168.1.23:47630", "[fe80::1]:47630", "pixel.local").</summary>
 public static class PhoneAddress
 {
+    public static (Uri Endpoint, string Code)? FromQr(string? text)
+    {
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var qr) || qr.Scheme != "softcal" ||
+            qr.UserInfo.Length > 0 || qr.Query.Length > 0 || qr.Fragment.Length > 0 || qr.Port is <= 0 or > 65535 ||
+            !System.Net.IPAddress.TryParse(qr.Host, out var address)) return null;
+        var bytes = address.GetAddressBytes();
+        if (bytes is not ([10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _])) return null;
+        var code = qr.AbsolutePath[1..];
+        if (code.Length != 6 || !code.All(char.IsAsciiDigit)) return null;
+        return (ToUri(qr.Host, qr.Port), code);
+    }
+
     public static Uri ToUri(string host, int port)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(host);

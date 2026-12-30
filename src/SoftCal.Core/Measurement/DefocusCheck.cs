@@ -88,6 +88,7 @@ public static class DefocusCheck
         IReadOnlyList<FrameStats> current = [.. frames.Where(f => epoch is null || f.ExposureEpoch == epoch)];
         if (current.Count == 0)
         {
+            if (rig.Contact) throw new MeasurementException("No frames for the current exposure.");
             current = frames;
         }
 

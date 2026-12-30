@@ -23,21 +23,21 @@
 
     <!-- Text -->
     <Style x:Key="StepTitle" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="26" />
+      <Setter Property="FontSize" Value="22" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Margin" Value="0,0,0,6" />
     </Style>
     <Style x:Key="Lead" TargetType="TextBlock">
       <Setter Property="FontSize" Value="14" />
       <Setter Property="TextWrapping" Value="Wrap" />
-      <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}" />
       <Setter Property="Margin" Value="0,0,0,20" />
       <Setter Property="MaxWidth" Value="760" />
       <Setter Property="HorizontalAlignment" Value="Left" />
     </Style>
     <Style x:Key="Hint" TargetType="TextBlock">
       <Setter Property="TextWrapping" Value="Wrap" />
-      <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}" />
       <Setter Property="Margin" Value="0,0,0,12" />
     </Style>
     <Style x:Key="SectionTitle" TargetType="TextBlock">
@@ -55,7 +55,7 @@
       <Setter Property="Text" Value="&#xE946;" />
       <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets" />
       <Setter Property="FontSize" Value="14" />
-      <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}" />
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="Margin" Value="8,0,0,0" />
       <Setter Property="VerticalAlignment" Value="Center" />
@@ -76,7 +76,7 @@
     </Style>
     <Style x:Key="SourceTag" TargetType="TextBlock">
       <Setter Property="FontSize" Value="12" />
-      <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="Margin" Value="10,0,0,0" />
     </Style>
@@ -84,7 +84,7 @@
     <Style x:Key="SideIcon" TargetType="TextBlock">
       <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets" />
       <Setter Property="FontSize" Value="16" />
-      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="Margin" Value="0,0,8,0" />
     </Style>
@@ -96,16 +96,16 @@
 
     <!-- Surfaces -->
     <Style x:Key="Card" TargetType="Border">
-      <Setter Property="Background" Value="{StaticResource CardBrush}" />
-      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+      <Setter Property="CornerRadius" Value="4" />
       <Setter Property="Padding" Value="20" />
       <Setter Property="Margin" Value="0,0,0,16" />
     </Style>
 
     <!-- What to do on a page, at its top: the one thing to read. -->
     <Style x:Key="GuideCard" TargetType="Border">
-      <Setter Property="Background" Value="{StaticResource AccentSoftBrush}" />
-      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+      <Setter Property="CornerRadius" Value="4" />
       <Setter Property="Padding" Value="16,12" />
       <Setter Property="Margin" Value="0,4,0,16" />
     </Style>
@@ -113,7 +113,7 @@
       <Setter Property="Text" Value="&#xE82F;" />
       <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets" />
       <Setter Property="FontSize" Value="18" />
-      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="Margin" Value="0,0,14,0" />
     </Style>
@@ -163,15 +163,15 @@
 
     <!-- Buttons -->
     <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
-      <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
       <Setter Property="Foreground" Value="White" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Padding" Value="20,7" />
     </Style>
     <!-- A link in running text: accent colored, underlined when pointed at or focused. -->
     <Style x:Key="LinkButton" TargetType="Button">
-      <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="Template">
         <Setter.Value>
@@ -187,7 +187,7 @@
                 <Setter TargetName="Label" Property="TextDecorations" Value="Underline" />
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
-                <Setter Property="Foreground" Value="{StaticResource TextOffBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextOffBrush}" />
                 <Setter Property="Cursor" Value="Arrow" />
               </Trigger>
             </ControlTemplate.Triggers>
@@ -196,7 +196,7 @@
       </Setter>
     </Style>
     <Style x:Key="NavLinkButton" TargetType="Button">
-      <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="HorizontalContentAlignment" Value="Left" />
       <Setter Property="Template">
@@ -211,16 +211,16 @@
                   <Condition Property="IsMouseOver" Value="True" />
                   <Condition Property="IsEnabled" Value="True" />
                 </MultiTrigger.Conditions>
-                <Setter TargetName="Bd" Property="Background" Value="{StaticResource CardHoverBrush}" />
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardHoverBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
               </MultiTrigger>
               <Trigger Property="Tag" Value="Current">
-                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                 <Setter Property="FontWeight" Value="SemiBold" />
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
-                <Setter Property="Foreground" Value="{StaticResource TextOffBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextOffBrush}" />
                 <Setter Property="Cursor" Value="Arrow" />
               </Trigger>
             </ControlTemplate.Triggers>
@@ -236,7 +236,7 @@
       <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
     </Style>
     <Style x:Key="NavItem" TargetType="ListBoxItem">
-      <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="FontSize" Value="14" />
       <Setter Property="Template">
@@ -245,7 +245,7 @@
             <Border x:Name="Bd" Background="Transparent" CornerRadius="8" Padding="10,7" Margin="0,1">
               <DockPanel>
                 <Border x:Name="Num" Width="26" Height="26" CornerRadius="13" BorderThickness="1.5"
-                        BorderBrush="{StaticResource TextDimBrush}" Margin="0,0,12,0">
+                        BorderBrush="{DynamicResource TextDimBrush}" Margin="0,0,12,0">
                   <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontSize="12"
                              HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>
@@ -259,17 +259,17 @@
                   <Condition Property="IsEnabled" Value="True" />
                   <Condition Property="IsSelected" Value="False" />
                 </MultiTrigger.Conditions>
-                <Setter TargetName="Bd" Property="Background" Value="{StaticResource CardHoverBrush}" />
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardHoverBrush}" />
               </MultiTrigger>
               <Trigger Property="IsSelected" Value="True">
-                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoftBrush}" />
-                <Setter TargetName="Num" Property="Background" Value="{StaticResource AccentBrush}" />
-                <Setter TargetName="Num" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                <Setter TargetName="Num" Property="Background" Value="{DynamicResource AccentBrush}" />
+                <Setter TargetName="Num" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                 <Setter Property="FontWeight" Value="SemiBold" />
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
-                <Setter Property="Foreground" Value="{StaticResource TextOffBrush}" />
-                <Setter TargetName="Num" Property="BorderBrush" Value="{StaticResource TextOffBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextOffBrush}" />
+                <Setter TargetName="Num" Property="BorderBrush" Value="{DynamicResource TextOffBrush}" />
                 <Setter Property="Cursor" Value="Arrow" />
               </Trigger>
             </ControlTemplate.Triggers>

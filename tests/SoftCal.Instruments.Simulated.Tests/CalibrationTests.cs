@@ -46,6 +46,56 @@ public sealed class CalibrationTests(ITestOutputHelper output)
         return (before, after, curves);
     }
 
+    // Synthetic integration only. Exercises the real contact gates with the simulated display and camera.
+    [Fact]
+    public async Task ContactPathMeasuresAgainAndScoresTheAppliedCurves()
+    {
+        var display = BenqLike(0);
+        var sim = new SimulatedRig(display, new SimulatedCamera(new SimulatedCameraOptions()));
+        await using var rig = new MeasurementRig(sim, sim, new RoiSpec(.5, .5, .22, .22), streamCancellation: Token)
+            { LatencySeconds = sim.Options.LatencySeconds, Contact = true };
+        await sim.PrepareAsync(new LockRequest(), Token);
+        var stages = new List<int>();
+        var plan = new QuickPlan(rig, new QuickPlanOptions { MaxTreeLevels = 5, ContentCheck = false,
+            Stage = (step, total, _) => stages.Add(total - step) });
+        var before = await plan.RunAsync(null, Token);
+        var target = new CalibrationTarget(ToneTarget.Srgb);
+        Load(display, CurveSolver.Solve(before, target));
+        var after = await plan.RunAsync(null, Token);
+        Assert.True(TrialQuality.Better(TrialQuality.Error(before, before, target), TrialQuality.Error(after, before, target)));
+        Assert.Equal(new[] { 4, 3, 2, 1, 0, 4, 3, 2, 1, 0 }, stages);
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => plan.RunAsync(null, cancel.Token));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SolidExposureMatchingRequiresReadbackAndIgnoresBiasedLines(bool readback)
+    {
+        // Synthetic sensor and strong pixel crosstalk, deliberately unlike an additive display.
+        var panel = new SimulatedDisplay(new SimulatedDisplayOptions { HalftoneCrosstalk = .6, Black = Vec3.Zero });
+        var sim = new SimulatedRig(panel, new SimulatedCamera(new SimulatedCameraOptions()),
+            new SimulatedRigOptions { ReportActualExposure = readback });
+        await using var rig = new MeasurementRig(sim, sim, new RoiSpec(), streamCancellation: Token)
+            { LatencySeconds = sim.Options.LatencySeconds, Contact = true };
+        await sim.PrepareAsync(new LockRequest(), Token);
+        var plan = new ExposureMatchPlan(rig, new QuickPlanOptions(), 1.0 / 128);
+        var measured = plan.RunAsync(new Progress<string>(), Token);
+        if (!readback)
+        {
+            await Assert.ThrowsAsync<MeasurementException>(() => measured);
+            return;
+        }
+        var result = await measured;
+        Assert.Equal(5, result.GrayTree.Count);
+        Assert.NotNull(result.ExposureSamples);
+        Assert.True(WorstCodeError(result) < 1);
+        Assert.All(result.GrayTree, point => Assert.NotNull(point.Null.ReferenceSeconds));
+        Assert.NotNull(ReportWriter.MeasurementFromJson(ReportWriter.MeasurementToJson(result))?.ExposureSamples);
+    }
+
     private static async Task<DisplayMeasurement> MeasureAsync(SimulatedDisplay display)
     {
         var sim = new SimulatedRig(display, new SimulatedCamera(new SimulatedCameraOptions()));

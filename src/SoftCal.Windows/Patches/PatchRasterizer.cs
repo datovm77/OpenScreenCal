@@ -69,6 +69,7 @@ public static class PatchRasterizer
 
         return patch switch
         {
+            RgbCellPatch cell => cell.Cell[4 * ((y - rect.Y) & 3) + ((x - rect.X) & 3)],
             SolidPatch solid => solid.Color,
             HalftonePatch halftone => IsOn(halftone, x, y) ? halftone.On : halftone.Off,
             _ => throw new NotSupportedException($"Unsupported patch type {patch.GetType().Name}."),

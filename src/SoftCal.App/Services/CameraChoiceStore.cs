@@ -17,11 +17,11 @@ internal static class CameraChoiceStore
     {
         try
         {
-            return File.Exists(FilePath) ? JsonSerializer.Deserialize<CameraChoice>(File.ReadAllText(FilePath), Json) ?? new CameraChoice(false) : new CameraChoice(false);
+            return File.Exists(FilePath) ? JsonSerializer.Deserialize<CameraChoice>(File.ReadAllText(FilePath), Json) ?? new CameraChoice(true) : new CameraChoice(true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            return new CameraChoice(false);
+            return new CameraChoice(true);
         }
     }
 

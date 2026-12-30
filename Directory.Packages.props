@@ -4,14 +4,10 @@
   </PropertyGroup>
 
   <ItemGroup Label="Runtime">
+    <PackageVersion Include="ZXing.Net" Version="0.16.11" />
     <PackageVersion Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageVersion Include="Vortice.DXGI" Version="3.8.3" />
     <PackageVersion Include="Wacton.Unicolour" Version="8.0.0" />
-  </ItemGroup>
-
-  <ItemGroup Label="Android app">
-    <PackageVersion Include="Xamarin.Google.UserMessagingPlatform" Version="4.0.0.5" />
-    <PackageVersion Include="Xamarin.GooglePlayServices.Ads" Version="125.5.0.1" />
   </ItemGroup>
 
   <ItemGroup Label="Build">

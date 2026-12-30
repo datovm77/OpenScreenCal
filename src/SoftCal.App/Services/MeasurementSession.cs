@@ -51,9 +51,14 @@ internal sealed record MeasurementRequest(
     string? ReferenceName = null,
     IScreenHost? Screens = null,
     IProgress<string>? Alerts = null,
-    PhoneClient? Phone = null)
+    PhoneClient? Phone = null,
+    IRigObserver? Observer = null,
+    Func<CancellationToken, Task>? WaitForPlacement = null,
+    ScreenSurveyResult? Survey = null, bool HardwareTrial = false)
 {
-    /// <summary>A TN panel: the report says what that does to its readings.</summary>
+    /// <summary>Only a rear phone camera is accepted for contact measurement.</summary>
+    public bool Contact => Phone?.Capabilities.Camera?.Front == false;
+
     public bool AngleSensitivePanel => Panel == PanelKind.Tn;
 
     /// <summary>An OLED screen dims itself when much of it is bright: every reading is taken with the same total light on
@@ -62,7 +67,7 @@ internal sealed record MeasurementRequest(
 
     /// <summary>The camera measured with, the same from run to run: a webcam's stable id, or the phone's make and model.</summary>
     public string? CameraId => Phone is { } phone
-        ? string.Create(CultureInfo.InvariantCulture, $"phone:{phone.Phone.Manufacturer}:{phone.Phone.Model}")
+        ? string.Create(CultureInfo.InvariantCulture, $"phone:{phone.Phone.Manufacturer}:{phone.Phone.Model}:{phone.Capabilities.Camera?.Id}")
         : Camera?.StableId;
 
     /// <summary>The camera as the user knows it.</summary>
@@ -92,7 +97,7 @@ internal sealed record AdvisorOutcome(
 internal sealed record MeasurePhase(string Name, double Seconds);
 
 /// <summary>A calibration run: the display before (no curves) and after (with the final curves), and the curves.</summary>
-internal sealed record CalibrationRun(DisplayMeasurement Before, DisplayMeasurement After, CalibrationCurves Curves, DisplayReport BeforeReport, DisplayReport AfterReport);
+internal sealed record CalibrationRun(DisplayMeasurement Before, DisplayMeasurement After, CalibrationCurves Curves, DisplayReport BeforeReport, DisplayReport AfterReport, SpatialChoice? Spatial = null);
 
 /// <summary>A measurement that stopped for a reason the user can act on (Night light switched on, the lock failed…).</summary>
 internal sealed class MeasurementStoppedException(string message) : Exception(message);
@@ -103,12 +108,12 @@ internal sealed class MeasurementStoppedException(string message) : Exception(me
 /// controls are journaled before the lock and restored after, and Night light switching on stops the run. The Quick
 /// plan and the OSD advisor both run inside it; the advisor keeps it open while the user changes the monitor's menu.
 /// </summary>
-internal static class MeasurementSession
+internal static partial class MeasurementSession
 {
     /// <summary>Everything a measurement needs once the guards are up. <see cref="LoadCurves"/> puts calibration curves
     /// in the GPU for the rest of the session (journaled; the original ramp is put back when it ends); false when the
     /// driver rejected them.</summary>
-    private sealed record Scope(MeasurementRig Rig, string InstrumentModel, SimulatedDisplay? Simulator, IProgress<string> Progress, Func<CalibrationCurves, bool> LoadCurves, IWhiteMatchStage? White = null, IProgress<string>? Alerts = null)
+    private sealed record Scope(MeasurementRig Rig, string InstrumentModel, SimulatedDisplay? Simulator, IProgress<string> Progress, Func<CalibrationCurves, bool> LoadCurves, IWhiteMatchStage? White = null, IProgress<string>? Alerts = null, ContactGuide? Guide = null)
     {
         /// <summary>In the log, and where the user looks (the measure step's alert line).</summary>
         public void Say(string line)
@@ -134,43 +139,102 @@ internal static class MeasurementSession
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(target);
+        if (!request.Simulated && request.Phone is not null)
+            throw new MeasurementStoppedException("Phone calibration requires the verified V11 MHC2 path.");
         return RunGuardedAsync(
             request,
             progress,
             new SimulatedDisplayOptions { Gamma = new Vec3(2.4, 2.3, 2.6), CrushCode = 3, StepUnevenness = 0.2, ChannelInteraction = new Vec3(0.05, 0.05, 0.05) },
             async (scope, token) =>
             {
+                RelativeRgb? relative = null;
+                RelativeTrial? optics = null;
+                if (request.Contact && scope.Guide is { } guide && scope.Rig.Instrument.Capabilities.OutputIsLinear &&
+                    target is { Tone: ToneTarget.Gamma, Gamma: 2.2, NeutralGrays: true })
+                {
+                    optics = new RelativeTrial(scope.Rig, progress, guide);
+                    relative = await optics.RunAsync(token).ConfigureAwait(false);
+                }
                 // The simulator starts a new display each session, so it is always measured here.
-                if (before is null || scope.Simulator is not null)
+                if (before is null || scope.Simulator is not null || request.Contact)
                 {
                     scope.Progress.Report("Measuring the display as it is now (no calibration curves)…");
-                    before = await new QuickPlan(scope.Rig, Plan(request)).RunAsync(scope.Progress, token).ConfigureAwait(false);
+                    before = await ReadPlan(request, scope, Plan(request, scope.Guide), token).ConfigureAwait(false);
                 }
 
-                var check = new QuickPlanOptions { ContentCheck = false, PatternCheck = false };
+                var baseline = before;
+                var initialError = TrialQuality.Error(before, baseline, target);
                 var curves = CurveSolver.Solve(before, target);
+                SpatialChoice? spatial = null;
                 var after = await TryAsync(curves, 1).ConfigureAwait(false);
-                if (refine)
+                var best = TrialQuality.Error(after, baseline, target);
+                scope.Progress.Report($"RMS (0–255)  {initialError:F3} → {best:F3}");
+                if (relative is null && !TrialQuality.Better(initialError, best))
+                    throw new MeasurementStoppedException("No verified improvement. Trial discarded.");
+                if (refine && best > .45 && TrialQuality.Better(initialError, best))
                 {
-                    curves = CurveSolver.Solve(after, target, curves);
-                    after = await TryAsync(curves, 2).ConfigureAwait(false);
+                    var next = TrialQuality.Dampen(curves, CurveSolver.Solve(after, target, curves));
+                    var measured = await TryAsync(next, 2).ConfigureAwait(false);
+                    var score = TrialQuality.Error(measured, baseline, target);
+                    scope.Progress.Report($"RMS (0–255)  {best:F3} → {score:F3}");
+                    if (TrialQuality.Better(best, score))
+                    {
+                        curves = next;
+                        after = measured;
+                    }
+                    else if (!scope.LoadCurves(curves))
+                    {
+                        throw new MeasurementStoppedException("Could not restore the better trial.");
+                    }
+                    else scope.Progress.Report("Kept the better first trial.");
                 }
 
-                var context = Context(request, scope);
-                return new CalibrationRun(before, after, curves, DisplayAnalysis.Analyze(before, context), DisplayAnalysis.Analyze(after, context));
+                // The full 4x4 transform cannot be installed. Compare a separately measured
+                // neutral-axis projection to the existing full-range solution before retaining either.
+                if (relative is not null)
+                {
+                    var full = await optics!.VerifyDesktopAsync(curves, scope.LoadCurves, token).ConfigureAwait(false);
+                    var projected = relative.NeutralProjection();
+                    var trial = await TryAsync(projected, 3).ConfigureAwait(false);
+                    var projectedError = TrialQuality.Error(trial, baseline, target);
+                    var dark = await optics.VerifyDesktopAsync(projected, scope.LoadCurves, token).ConfigureAwait(false);
+                    progress.Report($"V10 Windows 1D RMS {projectedError:F3} · Windows reference {best:F3}");
+                    var fullOk = full.Passed && TrialQuality.Better(initialError, best);
+                    var projectionOk = dark.Passed && TrialQuality.Better(initialError, projectedError);
+                    if (projectionOk && (!fullOk || (projectedError <= best + .05 && dark.Error < full.Error)))
+                    {
+                        curves = projected;
+                        after = trial;
+                    }
+                    else if (!fullOk) throw new MeasurementStoppedException("No verified improvement. Trial discarded.");
+                    if (!scope.LoadCurves(curves)) throw new MeasurementStoppedException("Could not restore the better trial.");
+                    progress.Report(ReferenceEquals(projected, curves) ? "Windows · V10 1D" : "Windows · full-range LUT");
+                }
+
+                var context = Context(request, scope) with { TargetGamma = target.Tone == ToneTarget.Gamma ? target.Gamma : DisplayAnalysis.Tone(before).EffectiveGamma };
+                DisplayReport Report(DisplayMeasurement m)
+                {
+                    var report = DisplayAnalysis.Analyze(m, context);
+                    return target.Tone == ToneTarget.Srgb
+                        ? report with { Findings = [.. report.Findings.Where(f => f.Topic != "Gamma")] } : report;
+                }
+                return new CalibrationRun(before, after, curves, Report(before), Report(after), spatial);
 
                 async Task<DisplayMeasurement> TryAsync(CalibrationCurves trial, int pass)
                 {
                     scope.Progress.Report(string.Create(
                         CultureInfo.InvariantCulture,
                         $"Pass {pass}: loading trial calibration curves in the graphics card (kept {Math.Min(trial.LevelsKept(0), Math.Min(trial.LevelsKept(1), trial.LevelsKept(2)))} of 256 levels; put back afterwards)…"));
+                    if (Enumerable.Range(0, 3).Any(c => trial.LevelsKept(c) < 160 || trial[c].Any(x => !double.IsFinite(x))))
+                        throw new MeasurementStoppedException("Excessive loss of gray levels. Trial discarded.");
                     if (!scope.LoadCurves(trial))
                     {
                         throw new MeasurementStoppedException("The graphics driver refused the calibration curves, so a Windows calibration file cannot work on this display. A profile-only file is still possible.");
                     }
 
                     scope.Progress.Report($"Pass {pass}: measuring with them…");
-                    return await new QuickPlan(scope.Rig, check).RunAsync(scope.Progress, token).ConfigureAwait(false);
+                    var check = Plan(request, scope.Guide, pass) with { ContentCheck = false, PatternCheck = request.Contact };
+                    return await ReadPlan(request, scope, check, token).ConfigureAwait(false);
                 }
             },
             cancellationToken);
@@ -189,13 +253,41 @@ internal static class MeasurementSession
             async (scope, token) =>
             {
                 scope.Progress.Report("Measuring with the installed calibration curves left on…");
-                var measurement = await new QuickPlan(scope.Rig, new QuickPlanOptions { ContentCheck = false, PatternCheck = false }).RunAsync(scope.Progress, token).ConfigureAwait(false);
+                var measurement = await ReadPlan(request, scope, Plan(request, scope.Guide, 1) with { ContentCheck = false, PatternCheck = request.Contact }, token).ConfigureAwait(false);
                 return new MeasurementOutcome(measurement, DisplayAnalysis.Analyze(measurement, Context(keep, scope)));
             },
             cancellationToken);
     }
 
-    private static QuickPlanOptions Plan(MeasurementRequest request) => new() { ContentCheck = !request.ConstantLight };
+    private static Task<DisplayMeasurement> ReadPlan(MeasurementRequest request, Scope scope, QuickPlanOptions options, CancellationToken token)
+    {
+        if (request.Contact && request.Phone?.Capabilities.ManualSensor == true && request.Monitor?.RefreshRateHz is > 0 and var hz)
+        {
+            var period = 1 / hz;
+            var caps = scope.Rig.Instrument.Capabilities;
+            if (period >= caps.MinExposureSeconds && 32 * period <= caps.MaxExposureSeconds)
+            {
+                scope.Progress.Report("Uniform gray exposure matching with independent shutter-pair checks.");
+                return new ExposureMatchPlan(scope.Rig, options, period).RunAsync(scope.Progress, token);
+            }
+        }
+        return new QuickPlan(scope.Rig, options).RunAsync(scope.Progress, token);
+    }
+
+    private static QuickPlanOptions Plan(MeasurementRequest request, ContactGuide? guide = null, int pass = 0)
+    {
+        var options = new QuickPlanOptions { ContentCheck = !request.ConstantLight };
+        if (!request.Contact) return options;
+        var fixedExposure = request.Phone?.Capabilities.Camera?.FixedExposure == true;
+        return options with
+        {
+            Stage = (step, total, name) => guide?.Stage(pass, step, total, name),
+            MaxTreeLevels = fixedExposure ? 5 : 10,
+            StopBelowCode = 17,
+            NearBlackCodes = [0, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32],
+            Nulls = options.Nulls with { Fine = options.Nulls.Fine with { Frames = 10, MinFrames = 6 } },
+        };
+    }
 
     public static Task<MeasurementOutcome> RunAsync(MeasurementRequest request, IProgress<string> progress, CancellationToken cancellationToken)
     {
@@ -206,7 +298,7 @@ internal static class MeasurementSession
             new SimulatedDisplayOptions { Gamma = new Vec3(2.35, 2.2, 2.1), CrushCode = 5 },
             async (scope, token) =>
             {
-                var measurement = await new QuickPlan(scope.Rig, Plan(request)).RunAsync(scope.Progress, token).ConfigureAwait(false);
+                var measurement = await ReadPlan(request, scope, Plan(request, scope.Guide), token).ConfigureAwait(false);
                 return new MeasurementOutcome(measurement, DisplayAnalysis.Analyze(measurement, Context(request, scope)));
             },
             cancellationToken);
@@ -414,7 +506,7 @@ internal static class MeasurementSession
     }
 
     /// <summary>Puts back one thing in a clean-up and says when it could not be; never throws, so the next one runs.</summary>
-    private static void PutBack(IProgress<string> progress, IProgress<string>? alerts, string what, Func<bool> restore)
+    private static bool PutBack(IProgress<string> progress, IProgress<string>? alerts, string what, Func<bool> restore)
     {
         string? problem = null;
         try
@@ -437,6 +529,7 @@ internal static class MeasurementSession
             progress.Report(line);
             alerts?.Report(line);
         }
+        return problem is null;
     }
 
     /// <summary>The demo monitor for the advisor: BenQ-like controls starting from the questionnaire's values. For a
@@ -598,6 +691,8 @@ internal static class MeasurementSession
             TimeSpan.FromSeconds(2),
             TimeSpan.FromSeconds(2));
 
+        T outcome;
+        bool restored;
         AdvancedColorGuard? advancedColor = null;
         GammaRampGuard? gamma = null;
         DefaultProfileGuard? hardware = null;
@@ -607,6 +702,7 @@ internal static class MeasurementSession
                 && colorDevice.Read() is { } colorState
                 && AdvancedColorSwitches.From(colorState).AnyOn)
             {
+                if(request.HardwareTrial) throw new MeasurementStoppedException("Turn off HDR and Auto Color Management before starting V11.");
                 progress.Report("Switching HDR / Auto Color Management off for the measurement (restored afterwards)…");
                 advancedColor = AdvancedColorGuard.Begin(colorDevice, journal);
                 advancedColor.MakeSdr();
@@ -634,7 +730,8 @@ internal static class MeasurementSession
             {
                 progress.Report("Setting the loaded calibration curve to linear for the measurement (restored afterwards)…");
                 gamma = GammaRampGuard.Begin(rampDevice, journal);
-                gamma.Apply(GammaRamp.Identity());
+                if (!gamma.Apply(GammaRamp.Identity()))
+                    throw new MeasurementStoppedException("The driver refused to reset the previous gamma ramp.");
             }
 
             // A hardware calibration ('MHC2') is not in those curves: Windows applies it while its profile is the default.
@@ -671,7 +768,8 @@ internal static class MeasurementSession
                 }
 
                 gamma ??= GammaRampGuard.Begin(rampDevice, journal);
-                return gamma.Apply(new GammaRamp(curves.Ramp(0), curves.Ramp(1), curves.Ramp(2)));
+                var trial = new GammaRamp(curves.Ramp(0), curves.Ramp(1), curves.Ramp(2));
+                return gamma.Apply(trial) && RampKeeper.Difference(rampDevice.Read(), trial) <= RampKeeper.Tolerance;
             }
 
             if (request.ConstantLight)
@@ -682,8 +780,8 @@ internal static class MeasurementSession
             // Watched for anything covering the patch: a reading taken meanwhile is taken again.
             var patches = new PatchWindowOptions { WatchForCover = true, ConstantLight = request.ConstantLight };
             var reference = request.ReferenceName is null ? null : request.Reference;
-            return request.Phone is { } phone
-                ? await MeasureWithPhoneAsync(monitor, phone, patches, reference, request.Screens, progress, request.Alerts, LoadCurves, work, stop.Token).ConfigureAwait(false)
+            outcome = request.Phone is { } phone
+                ? await MeasureWithPhoneAsync(request, monitor, phone, patches, reference, request.Screens, progress, request.Alerts, LoadCurves, work, stop.Token).ConfigureAwait(false)
                 : await MeasureWithCameraAsync(monitor, request.Camera!, patches, reference, request.Screens, journal, progress, request.Alerts, LoadCurves, work, stop.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stopReason is not null)
@@ -693,14 +791,16 @@ internal static class MeasurementSession
         finally
         {
             // Each on its own: one that fails must not keep the other from being put back; what could not be is said.
-            PutBack(progress, request.Alerts, "The graphics card's calibration curve", () => gamma?.Restore() ?? true);
-            PutBack(progress, request.Alerts, "Windows' hardware calibration", () => hardware is null || hardware.Restore().Outcome == RestoreOutcome.Restored);
-            PutBack(progress, request.Alerts, "HDR / Auto Color Management", () => advancedColor is null || advancedColor.Restore().Outcome == RestoreOutcome.Restored);
+            restored = PutBack(progress, request.Alerts, "The graphics card's calibration curve", () => gamma?.Restore() ?? true);
+            restored &= PutBack(progress, request.Alerts, "Windows' hardware calibration", () => hardware is null || hardware.Restore().Outcome == RestoreOutcome.Restored);
+            restored &= PutBack(progress, request.Alerts, "HDR / Auto Color Management", () => advancedColor is null || advancedColor.Restore().Outcome == RestoreOutcome.Restored);
         }
+        if (!restored) throw new MeasurementStoppedException("Restoration not verified. Review the recovery log before continuing.");
+        return outcome;
     }
 
     /// <summary>The display's default profile (the current user's) when it holds a hardware calibration; null otherwise.</summary>
-    private static string? HardwareProfile(DisplayMonitor monitor)
+    internal static string? HardwareProfile(DisplayMonitor monitor)
     {
         if (DisplayTarget.Of(monitor) is not { } display || DisplayProfileAssociation.GetDefault(display) is not { } name)
         {
@@ -850,6 +950,7 @@ internal static class MeasurementSession
     /// there is nothing to journal on this PC. The link stays open for the next run.
     /// </summary>
     private static async Task<T> MeasureWithPhoneAsync<T>(
+        MeasurementRequest request,
         DisplayMonitor monitor,
         PhoneClient link,
         PatchWindowOptions patches,
@@ -890,11 +991,21 @@ internal static class MeasurementSession
                 CultureInfo.InvariantCulture,
                 $"Measuring with {phone.Info.Model} ({phone.Info.Firmware}) over the network; its clock maps to this PC's within {(link.Clock.Uncertainty ?? 0) * 1000:0.#} ms."));
 
+            var guide = link.Capabilities.Camera?.Front == false ? new ContactGuide(TryParse(monitor.Edid)?.WidthCm) : null;
+            if (guide is not null)
+            {
+                if (link.Clock.Uncertainty is not (>= 0 and < .12))
+                    throw new MeasurementStoppedException("Phone timing is unreliable. Reconnect on a stable network.");
+                patches = patches with { DrawGuide = guide.Draw };
+                if (request.HardwareTrial) patches=patches with { DefaultLayout = new PatchLayout(.5,.4,.60) };
+                if (monitor.RefreshRateHz is > 0) phone.AlignExposureSteps(monitor.RefreshRateHz.Value);
+            }
             using var window = D3DPatchWindow.Open(monitor.DeviceName, patches);
             screens?.RunCoversScreen();
             progress.Report("Locking the phone's white balance, exposure, sensitivity and focus…");
             try
             {
+                if (guide is not null) await guide.PlaceAsync(window, request.WaitForPlacement, cancellationToken).ConfigureAwait(false);
                 var locked = await phone.PrepareAsync(new LockRequest { WhiteBalanceKelvin = 6500 }, cancellationToken).ConfigureAwait(false);
                 progress.Report(LockLine(locked));
                 progress.Report(phone.Capabilities.OutputIsLinear
@@ -905,13 +1016,14 @@ internal static class MeasurementSession
                     throw new MeasurementStoppedException("The phone's camera would not lock its white balance, exposure and sensitivity, so readings could not be trusted.");
                 }
 
-                if (FocusProblem(locked, link) is { } focusProblem)
+                if (guide is null && FocusProblem(locked, link) is { } focusProblem)
                 {
                     throw new MeasurementStoppedException(focusProblem);
                 }
 
                 // The frame stream ends with the run, or when the phone stops sending frames.
-                await using var rig = new MeasurementRig(phone, window, new RoiSpec(), streamCancellation: cancellationToken);
+                await using var rig = new MeasurementRig(phone, window, guide is null ? new RoiSpec() : request.HardwareTrial ? new RoiSpec(.5,.5,.08,.08) : new RoiSpec(.5, .5, .22, .22),
+                    request.Observer, streamCancellation: cancellationToken) { Contact = guide is not null };
                 rig.PatchDisturbed += (_, what) =>
                 {
                     var line = $"Took a reading again: {what}. Keep other windows and the mouse off the measured screen until the end.";
@@ -922,6 +1034,14 @@ internal static class MeasurementSession
                 if (window.WatchProblem is { } problem)
                 {
                     progress.Report($"SoftCal cannot watch {monitor.FriendlyName ?? monitor.DeviceName} for windows covering the patch ({problem}): keep other windows off it while measuring.");
+                }
+
+                if (guide is not null)
+                {
+                    progress.Report("Checking placement and stability…");
+                    await guide.CheckAsync(rig, link, cancellationToken).ConfigureAwait(false);
+                    var model = $"{phone.Info.Model} · ID {link.Capabilities.Camera?.Id} · {(phone.Capabilities.OutputIsLinear ? "RAW" : "YUV")}";
+                    return await work(new Scope(rig, model, null, progress, loadCurves, null, alerts, guide), cancellationToken).ConfigureAwait(false);
                 }
 
                 // A phone can report its lens at the farthest and still see the screen sharply (a Galaxy S23 Ultra did):
@@ -957,10 +1077,12 @@ internal static class MeasurementSession
                 try
                 {
                     await phone.RestoreAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (request.HardwareTrial) progress.Report("CAMERA_RESTORED");
                 }
                 catch (MeasurementException ex)
                 {
                     progress.Report($"The phone did not answer ({ex.Message}); it puts its camera back by itself when the link drops.");
+                    if (request.HardwareTrial) throw;
                 }
             }
         }

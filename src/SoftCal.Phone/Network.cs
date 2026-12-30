@@ -54,7 +54,24 @@ internal sealed class Network : IDisposable
             }
         }
 
-        return addresses;
+        // Tethering often has no ConnectivityManager network for the downstream interface.
+        try
+        {
+            foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (adapter.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                    !(adapter.Name.StartsWith("wlan", StringComparison.Ordinal) || adapter.Name.StartsWith("ap", StringComparison.Ordinal) ||
+                      adapter.Name.StartsWith("swlan", StringComparison.Ordinal))) continue;
+                foreach (var item in adapter.GetIPProperties().UnicastAddresses)
+                    if (item.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(item.Address))
+                        addresses.Add(item.Address.ToString());
+            }
+        }
+        catch (Exception ex) when (ex is System.Net.NetworkInformation.NetworkInformationException or PlatformNotSupportedException)
+        {
+            Android.Util.Log.Warn("SoftCal", ex.Message);
+        }
+        return [.. addresses.Distinct()];
     }
 
     public void Dispose()

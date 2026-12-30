@@ -108,7 +108,7 @@ public partial class MainWindow
         var (reference, referenceName) = SelectedReference;
         var request = new MeasurementRequest(
             SelectedMonitor,
-            MeasuringWebcam,
+            null,
             Simulated,
             SelectedPanel,
             CurrentProfileName,
@@ -120,7 +120,6 @@ public partial class MainWindow
         Log(MeasuredWith(request, started).Replace("Measured with", "Measuring with", StringComparison.Ordinal));
         try
         {
-            await StopPreviewAsync();
             StepAside(reference);
             var outcome = await MeasurementSession.AdviseAsync(
                 request,
@@ -666,7 +665,7 @@ public partial class MainWindow
         }
 
         // Once the run's window has shown its first frame over the aiming area (a moment later), the area closes.
-        public void RunCoversScreen() => _ = window.Dispatcher.InvokeAsync(window.CloseAim, DispatcherPriority.Background);
+        public void RunCoversScreen() { }
     }
 
     /// <summary>Asks the user at the monitor, on the UI thread; the advisor waits on a background thread.</summary>

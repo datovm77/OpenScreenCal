@@ -1,8 +1,7 @@
 # Contributing
 
 Thanks for helping. Problem reports are the most useful contribution: open an
-[issue](https://github.com/alexandrewillame/soft-color-calibrator/issues) with the run's log (the issue form says
-where it is). For a larger change, open an issue first so we can agree on the approach.
+[issue](https://github.com/datovm77/soft-color-calibrator/issues) with a redacted log excerpt. For a larger change, open an issue first so we can agree on the approach.
 
 ## Build and run
 
@@ -14,7 +13,7 @@ dotnet build SoftColorCalibrator.slnx
 ```
 
 ```bash
-dotnet test
+dotnet test --solution SoftColorCalibrator.slnx
 ```
 
 `build.bat` builds the apps into `dist` (`build.bat windows`: the Windows app only); `run.bat` starts the Windows one. **Advanced › Demo mode** runs everything with a
@@ -30,8 +29,7 @@ Tests that use real hardware skip themselves unless asked for:
 
 Only those: `dotnet test -- --filter-trait "Category=Hardware"`.
 
-The phone apps are not in the solution: `build.bat android` builds the Android one, `build-ios.sh` (on a Mac, or GitHub's Macs through
-`.github/workflows/ios.yml`) for iPhone and iPad. [docs/phone-link.md](docs/phone-link.md) explains both.
+The Android app builds separately. See [BUILD.md](BUILD.md).
 
 `tools/SoftCal.FeasibilityHarness` is a command-line tool for testing the camera, displays and safety journal by hand:
 `dotnet run --project tools/SoftCal.FeasibilityHarness` lists its commands.
@@ -57,8 +55,7 @@ on the left and its translation on the right.
 - **To correct one**, change the text on the right. Keep the places (`{0}`, `{1}`): SoftCal puts values there, and they
   can move within the sentence. Corrections from native speakers are very welcome.
 - **To add a language**, copy a file, translate it, and add the language to the list in `src/SoftCal.Languages/Texts.cs`
-  and to the phone apps: `Resources/values-<code>/language.xml` and `Resources/xml/languages.xml` (Android),
-  `Info.plist` (iOS).
+  and to the phone apps: `Resources/values-<code>/language.xml` and `Resources/xml/languages.xml` (Android).
 - **New text in the code** is written in English and shown with `Tr("…")`, or `TrFormat("… {0}", value)`; text in XAML is
   translated by itself. `dotnet test` lists every text that lacks a translation.
 
@@ -66,8 +63,7 @@ The measurement log and saved reports stay in English, so that a problem report 
 
 ## Project page and privacy policy
 
-GitHub Pages publishes `docs/`: the project page (`index.html`, whose pictures the README shows too) and the phone
-apps' privacy policy (`privacy.html`), which Google Play and the App Store require at a public address.
+The local project page and privacy notice in docs/ describe this independent Android and Windows build.
 
 ## License
 

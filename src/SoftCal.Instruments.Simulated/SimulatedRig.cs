@@ -9,6 +9,8 @@ public sealed record SimulatedRigOptions
 {
     public double FrameRate { get; init; } = 30;
 
+    public bool ReportActualExposure { get; init; }
+
     /// <summary>Delay between a patch being presented and the camera seeing it (display + capture pipeline).</summary>
     public double LatencySeconds { get; init; } = 0.1;
 
@@ -86,6 +88,7 @@ public sealed class SimulatedRig : IMeasurementInstrument, IPatchPresenter
         {
             ExposureModel = ExposureModel.DiscreteSteps,
             ExposureSteps = steps,
+            ReportsActualExposure = Options.ReportActualExposure,
             MinExposureSeconds = steps[0],
             MaxExposureSeconds = steps[^1],
             OutputIsLinear = Camera.Options.Response.IsLinear,
@@ -165,7 +168,7 @@ public sealed class SimulatedRig : IMeasurementInstrument, IPatchPresenter
             _epoch++;
             _pendingExposure = snapped;
             _pendingApplyFrame = _frameIndex + Options.ExposureApplyFrames;
-            return Task.FromResult(new ExposureState(snapped, null, _epoch));
+            return Task.FromResult(new ExposureState(snapped, Options.ReportActualExposure ? Camera.ActualExposure(snapped) : null, _epoch));
         }
     }
 
@@ -289,6 +292,7 @@ public sealed class SimulatedRig : IMeasurementInstrument, IPatchPresenter
         static double Level(DeviceRgb c) => (c.R + c.G + c.B) / (3 * 255.0);
         var patchLevel = patch switch
         {
+            RgbCellPatch cell => cell.Cell.Average(Level),
             SolidPatch s => Level(s.Color),
             HalftonePatch h => (Level(h.On) * h.OnFraction) + (Level(h.Off) * (1 - h.OnFraction)),
             _ => 0,

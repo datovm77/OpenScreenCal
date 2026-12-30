@@ -14,7 +14,14 @@ internal sealed class TestPhone : IAsyncDisposable
         Rig = new SimulatedRig(new SimulatedDisplay(), new SimulatedCamera(camera), options ?? new SimulatedRigOptions { PaceInRealTime = true, FrameRate = 60, LatencySeconds = 0.05 });
         Offset = offset;
         Camera = new SimulatedPhoneCamera(Rig, offset, manualSensor);
-        Server = new PhoneServer(Camera, new PhoneDescription("Simulated", "Phone", "SoftCal Camera (test)"), port: 0);
+        Server = new PhoneServer(Camera, new PhoneDescription("Simulated", "Phone", "SoftCal Camera (test)"), port: 0)
+        {
+            SelectLens = (front, _) =>
+            {
+                Camera.WithLens(Camera.Capabilities.Camera! with { Front = front });
+                return Task.FromResult<IPhoneCamera>(Camera);
+            },
+        };
         _serving = Task.Run(() => Server.RunAsync(_stop.Token));
     }
 

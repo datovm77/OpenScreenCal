@@ -6,6 +6,7 @@ namespace SoftCal.Windows.ColorManagement;
 public readonly record struct DisplayLuminance(double MinNits, double PeakNits)
 {
     /// <summary>An ordinary SDR monitor, for a display that says nothing.</summary>
+    public double? FullNits {get;init;}
     public static DisplayLuminance Typical => new(0.25, 250);
 
     /// <summary>What Windows reports for the display named <paramref name="deviceName"/>; <see cref="Typical"/> when it
@@ -33,7 +34,13 @@ public readonly record struct DisplayLuminance(double MinNits, double PeakNits)
                             }
 
                             using var output6 = output.QueryInterfaceOrNull<IDXGIOutput6>();
-                            return output6 is null ? Typical : Usable(output6.Description1.MinLuminance, output6.Description1.MaxLuminance);
+                            if(output6==null)return Typical;
+                            var info=output6.Description1;
+                            var value=Usable(info.MinLuminance,info.MaxLuminance);
+                            if(info.MaxLuminance is >=40 and <=10000 && info.MinLuminance>=0 && info.MinLuminance<info.MaxLuminance/10 &&
+                                info.MaxFullFrameLuminance>info.MinLuminance && info.MaxFullFrameLuminance<=info.MaxLuminance)
+                                return value with {FullNits=info.MaxFullFrameLuminance};
+                            return value;
                         }
                     }
                 }

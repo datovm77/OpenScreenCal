@@ -44,7 +44,6 @@ public partial class MainWindow : Window
     private IReadOnlyList<PreflightFinding> _blockers = [];
     private IReadOnlyList<DisplayMonitor> _monitors = [];
     private IReadOnlyList<DisplayMonitor> _references = [];
-    private IReadOnlyList<WebcamDevice> _cameras = [];
     private WindowsColorState? _preflight;
     private DisplayReport? _report;
     private string? _reportHtmlPath;
@@ -73,6 +72,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         WindowTexts.Translate(this);
+        InitContact();
         ListLanguages();
         _steps = [StartStep, MonitorStep, CameraStep, MeasureStep, ResultStep, FinishStep, ReportStep, CalibrateStep];
         _monitors = DisplayEnumerator.List();
@@ -103,7 +103,7 @@ public partial class MainWindow : Window
         ShowStep(StartIndex);
         _blockerTimer.Start();
 
-        // The camera step opens with the camera used last time (a webcam, or the phone, which is then looked for again).
+        // A fresh QR invitation is created only when the pairing page opens.
         RestoreCameraChoice();
 
         // The monitor is read (await) while the user goes through the first page: only once the window runs, so the reply
@@ -173,8 +173,6 @@ public partial class MainWindow : Window
         }
 
         _blockerTimer.Stop();
-        StopPreview();
-        CloseAim();
         ClosePhone();
     }
 
@@ -239,8 +237,6 @@ public partial class MainWindow : Window
             }
         }
 
-        // The aiming area was on the display left.
-        CloseAim();
         ResetLaterSteps();
         RefreshPreflight();
         ListReferences();
@@ -254,7 +250,6 @@ public partial class MainWindow : Window
         _result = null;
         _runEnding = null;
         _reached = _step < MainSteps ? Math.Min(_reached, _step) : StartIndex;
-        CameraReadyCheck.IsChecked = false;
         ResultRows.ItemsSource = null;
         ResultLimits.ItemsSource = null;
         ResultLimitsCard.Visibility = Visibility.Collapsed;
@@ -292,8 +287,6 @@ public partial class MainWindow : Window
         ReferenceList.ItemsSource = names;
         ReferenceList.SelectedIndex = previous is null ? 0 : Math.Max(0, names.IndexOf(previous));
     }
-
-    private WebcamDevice? SelectedCamera => CameraList.SelectedIndex >= 0 && CameraList.SelectedIndex < _cameras.Count ? _cameras[CameraList.SelectedIndex] : null;
 
     private bool Simulated => SimulatedCheck.IsChecked == true;
 
@@ -369,12 +362,15 @@ public partial class MainWindow : Window
         NextButton.Visibility = !advanced && (_step != MeasureIndex || _result is not null) ? Visibility.Visible : Visibility.Collapsed;
         NextButton.Content = Tr(_step != FinishIndex ? "Next" : Simulated ? "Leave demo mode" : "Close SoftCal");
         var canLeave = CanLeave(_step, out var why);
+        if (_step == CameraIndex && ContactMode) NextButton.Content = Local("Start calibration", "开始校色");
+
         NextButton.IsEnabled = !busy && canLeave;
         NextButton.ToolTip = busy || canLeave ? null : Tr(why);
         _nextRefused &= !canLeave;
         NextHint.Text = busy || advanced || _step == FinishIndex ? string.Empty
             : canLeave ? TrFormat("Next: {0}", (StepList.Items[_step + 1] as ListBoxItem)?.Content)
             : Tr(why);
+        if (_step == CameraIndex && ContactMode) NextHint.Text = canLeave ? Local("Verify before saving.", "复测通过后可确认保留。") : why;
         NextHint.Foreground = (Brush)FindResource(canLeave ? "TextDimBrush" : _nextRefused ? "WarnBrush" : "TextBrush");
         NextHint.FontWeight = _nextRefused ? FontWeights.SemiBold : FontWeights.Normal;
         UpdateGuides();
@@ -411,10 +407,11 @@ public partial class MainWindow : Window
             MonitorIndex when !Simulated && _preflight?.Findings.Any(BlocksMeasuring) == true => "Fix what is shown above first.",
             MonitorIndex when formError is not null => formError,
             CameraIndex when BlockedHere => "Turn off what is shown above first.",
-            CameraIndex when !Simulated && _monitors.Count < 2 => SecondScreenNeeded,
-            CameraIndex when !Simulated && UsePhone && MeasuringPhone is null => "Connect the phone first: open SoftCal Camera on it and type the code it shows.",
-            CameraIndex when !Simulated && !UsePhone && _cameras.Count == 0 => "No USB camera was found (virtual cameras are not used). A phone can be used instead.",
-            CameraIndex when !Simulated && CameraReadyCheck.IsChecked != true => "Place the camera, then tick 'The camera is in place'.",
+            CameraIndex when ContactMode && MeasuringPhone?.Capabilities is not {Raw:true,ManualSensor:true} =>
+                Local("A manual RAW rear camera is required.", "此相机不支持手动 RAW，无法校色。"),
+            CameraIndex when ContactMode && (SelectedMonitor?.AdvancedColor?.AdvancedColorActive!=false || !CalibrationInstaller.SupportsHardware(SelectedMonitor)) =>
+                Local("Use an MHC2 display in SDR. Turn off HDR and Auto Color Management.", "需要支持 MHC2 的 SDR 显示器，请关闭 HDR 和自动颜色管理。"),
+            CameraIndex when !Simulated && MeasuringPhone is null => Local("Scan the QR code with SoftCal Camera.", "用 SoftCal Camera 扫描电脑上的二维码。"),
             MeasureIndex when _result is null => "Click Start to measure.",
             _ => null,
         };
@@ -468,6 +465,12 @@ public partial class MainWindow : Window
             }
         }
 
+        if (_step == CameraIndex && ContactMode)
+        {
+            GoToAdvanced(CalibrateIndex);
+            if (!BlockedHere && CameraPlaced) CalibrateStart_Click(sender, e);
+            return;
+        }
         GoTo(_step + 1);
     }
 
@@ -481,8 +484,8 @@ public partial class MainWindow : Window
             MonitorIndex when FindingList.Items.Count > 0 && _preflight?.Findings.Any(BlocksMeasuring) == true => FindingList,
             MonitorIndex => _missingBox,
             CameraIndex when BlockedHere => BlockerBanner,
-            CameraIndex when UsePhone && MeasuringPhone is null => PhoneCodeBox,
-            CameraIndex => CameraReadyCheck,
+            CameraIndex when UsePhone && MeasuringPhone is null => ScanButton,
+            CameraIndex => NextButton,
             _ => null,
         };
         if (missing is null)
@@ -513,6 +516,9 @@ public partial class MainWindow : Window
         CameraGuide.Text = Tr(Simulated
             ? "Demo mode needs no camera: click Next. For a real measurement, the camera rests on the screen as described here."
             : "Rest the camera on the outlined area of the measured display, tick 'The camera is in place', then click Next.");
+        if (!Simulated) CameraGuide.Text = ContactMode
+            ? Local("Align the rear lens with the dot when it appears.", "点击开始校色，待圆心出现后将后置主摄对准圆心。")
+            : Local("Scan with SoftCal Camera on the same Wi-Fi.", "手机与电脑连接同一局域网，打开 SoftCal Camera 扫描下方二维码。");
         MeasureGuide.Text = Tr(Simulated
             ? "Click Start to see how a measurement goes. It is played with the pretend monitor and camera: your monitor is not touched."
             : "Click Start and leave the camera where it is. It takes about 2–3 minutes; SoftCal asks here when something needs changing.");
@@ -593,7 +599,6 @@ public partial class MainWindow : Window
                 SaveMonitorSettings();
                 break;
             case CameraIndex:
-                StopPreview();
                 StopFindingPhones();
                 break;
         }
@@ -610,11 +615,8 @@ public partial class MainWindow : Window
             BlockerBanner.Visibility = Visibility.Collapsed;
         }
 
-        // SoftCal's window stays off the measured screen only while the camera rests on it (the camera and measure steps), and the
-        // aiming area keeps that screen dark until a measurement covers it.
         if (step is not (CameraIndex or MeasureIndex))
         {
-            CloseAim();
             StepBack();
         }
 
@@ -637,7 +639,6 @@ public partial class MainWindow : Window
                 break;
             case CameraIndex:
                 ListCameras();
-                StartPreview();
                 break;
             case MeasureIndex:
                 PrepareAdvice();
@@ -809,7 +810,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!Simulated && (!HasCamera || CameraReadyCheck.IsChecked != true))
+        if (!Simulated && !ContactMode)
         {
             ReportTitle.Text = Tr("Place the camera first (step 3), then come back here.");
             return;
@@ -823,10 +824,9 @@ public partial class MainWindow : Window
         ReportTitle.Text = Tr("Measuring… (about 3 minutes)");
         LogBox.Clear();
         var progress = new Progress<string>(line => LogBox.AppendText(line + Environment.NewLine));
-        var request = new MeasurementRequest(SelectedMonitor, MeasuringWebcam, Simulated, SelectedPanel, CurrentProfileName, Phone: MeasuringPhone);
+        var request = new MeasurementRequest(SelectedMonitor, null, Simulated, SelectedPanel, CurrentProfileName, Phone: MeasuringPhone);
         try
         {
-            await StopPreviewAsync();
             StepAside(null);
             var outcome = await MeasurementSession.RunAsync(request, progress, measuring.Token);
             _lastMeasured = new LastMeasurement(outcome.Measurement, request, DateTime.Now);

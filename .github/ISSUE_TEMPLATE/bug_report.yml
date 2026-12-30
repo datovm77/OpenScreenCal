@@ -18,7 +18,7 @@ body:
     attributes:
       label: Version
       description: Soft Color Calibrator's version, and SoftCal Camera's if you measure with a phone.
-      placeholder: "0.1.0"
+      placeholder: "1.0.0"
     validations:
       required: true
   - type: input
@@ -40,4 +40,4 @@ body:
     id: log
     attributes:
       label: Log
-      description: Drag the run's log file here, or paste its lines.
+      description: Paste a short redacted excerpt. Omit IP addresses, device identifiers, QR codes, secrets and personal paths.

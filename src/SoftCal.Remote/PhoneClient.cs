@@ -159,6 +159,19 @@ public sealed class PhoneClient : IAsyncDisposable
         return prepared.Controls;
     }
 
+    public async Task SelectLensAsync(bool front, CancellationToken token)
+    {
+        if (Capabilities.Camera?.SupportsSurvey != true || _frames is not null)
+            throw new PhoneLinkException("Select dual-camera calibration on the phone first.");
+        var reply = await RequestAsync<LensSelectedMessage>(id => new SelectLensMessage(id, front), token).ConfigureAwait(false);
+        if (reply.Capabilities.Camera?.Front != front)
+            throw new PhoneLinkException("Camera switch failed.");
+        Capabilities = reply.Capabilities;
+    }
+
+    public Task ProbeGlowAsync(bool on, CancellationToken token) =>
+        RequestAsync<OkMessage>(id => new GlowMessage(id, on), token, TimeSpan.FromSeconds(4));
+
     public Task<ExposureSetMessage> SetExposureAsync(double seconds, CancellationToken cancellationToken) =>
         RequestAsync<ExposureSetMessage>(id => new ExposureMessage(id, seconds), cancellationToken);
 
@@ -175,7 +188,7 @@ public sealed class PhoneClient : IAsyncDisposable
     {
         var reply = await RequestAsync<PictureReceived>(id => new CaptureImageMessage(id, region, frames, skip, maxWidth), cancellationToken).ConfigureAwait(false);
         var h = reply.Header;
-        if (h.Bits is not (8 or 16) || h.Width <= 0 || h.Height <= 0 || reply.Pixels.Length < h.Width * h.Height * (h.Bits / 8))
+        if (h.Bits is not (8 or 16) || h.Width is <= 0 or > 8192 || h.Height is <= 0 or > 8192 || reply.Pixels.Length < (long)h.Width * h.Height * (h.Bits / 8))
         {
             throw new PhoneLinkException("The phone sent a picture that does not match its size.");
         }
@@ -189,15 +202,22 @@ public sealed class PhoneClient : IAsyncDisposable
     public async IAsyncEnumerable<FrameMessage> StreamAsync(RegionSpec region, [EnumeratorCancellation] CancellationToken cancellationToken, TimeSpan? stallTimeout = null)
     {
         var stall = stallTimeout ?? TimeSpan.FromSeconds(10);
-        var frames = Channel.CreateBounded<FrameMessage>(new BoundedChannelOptions(4096) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+        var frames = Channel.CreateBounded<FrameMessage>(new BoundedChannelOptions(96) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
         _frames = frames;
         try
         {
-            await RequestAsync<OkMessage>(id => new StartStreamMessage(id, region), cancellationToken).ConfigureAwait(false);
+            long previous = -1;
+            var lastTime = double.NegativeInfinity;
+            var started = await RequestAsync<OkMessage>(id => new StartStreamMessage(id, region), cancellationToken).ConfigureAwait(false);
             while (await WaitForFramesAsync(frames.Reader, stall, cancellationToken).ConfigureAwait(false))
             {
                 while (frames.Reader.TryRead(out var frame))
                 {
+                    if (frame.StreamId is { } id && id != started.Id) continue;
+                    if (!frame.ValidFor(started.Id, previous, lastTime))
+                        throw new PhoneLinkException("Invalid, repeated or stale sensor frame. Reconnect the phone.");
+                    previous = frame.Seq;
+                    lastTime = frame.Time;
                     yield return frame;
                 }
             }
@@ -368,6 +388,9 @@ public sealed class PhoneClient : IAsyncDisposable
                         break;
                     case ErrorMessage error:
                         Complete(error.Id, error);
+                        break;
+                    case LensSelectedMessage m:
+                        Complete(m.Id, m);
                         break;
                     case PreparedMessage m:
                         Complete(m.Id, m);

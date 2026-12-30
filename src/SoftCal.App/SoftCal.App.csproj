@@ -25,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="ZXing.Net" />
     <ProjectReference Include="..\SoftCal.Core\SoftCal.Core.csproj" />
     <ProjectReference Include="..\SoftCal.Windows\SoftCal.Windows.csproj" />
     <ProjectReference Include="..\SoftCal.Icc\SoftCal.Icc.csproj" />

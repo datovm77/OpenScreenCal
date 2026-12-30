@@ -13,6 +13,7 @@ namespace SoftCal.Icc;
 /// <param name="PeakNits">The display's white, in cd/m².</param>
 public sealed record HardwareCalibration(VideoCardGamma Curves, Matrix3 XyzMatrix, double MinNits, double PeakNits)
 {
+    public double? FullNits {get;init;}
     /// <summary>
     /// The matrix that shows sRGB colors as sRGB on a display with other primaries (a wide-gamut one shows them
     /// oversaturated otherwise). Grays and white are left exactly as they are: the colors are adapted to the display's

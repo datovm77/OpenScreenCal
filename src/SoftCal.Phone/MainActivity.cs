@@ -1,10 +1,9 @@
+using UiMode = Android.Content.Res.UiMode;
 using System.Globalization;
 using Android.Content;
 using Android.Content.PM;
 using Android.Graphics;
 using Android.OS;
-using Android.Text;
-using Android.Text.Style;
 using Android.Util;
 using Android.Views;
 using Android.Widget;
@@ -13,12 +12,7 @@ using SoftCal.Remote;
 
 namespace SoftCal.Phone;
 
-/// <summary>
-/// SoftCal Camera's one screen: what the camera sees (with the area SoftCal measures outlined), what is being sent to
-/// the PC and when, the code to type on the PC, whether SoftCal is connected, and the phone's address for typing it by
-/// hand. Behind it the camera, the link's server and the network announcement run while the app is open (in front:
-/// Android lends the camera only to the app on screen, so the screen stays on, dimmed while measuring).
-/// </summary>
+/// <summary>Local rear viewfinder. Scan a desktop invitation, then stream measurements only.</summary>
 [Activity(
     Label = "SoftCal Camera",
     MainLauncher = true,
@@ -26,32 +20,27 @@ namespace SoftCal.Phone;
     LaunchMode = LaunchMode.SingleTask,
     ScreenOrientation = ScreenOrientation.Portrait,
     Theme = "@android:style/Theme.Material.NoActionBar",
-    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.KeyboardHidden | ConfigChanges.UiMode)]
+    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.KeyboardHidden)]
 public sealed class MainActivity : Activity
 {
     private const int CameraRequest = 1;
 
-    /// <summary>docs/privacy.html, published by GitHub Pages: Google Play requires a privacy policy at a public address.</summary>
-    private const string PrivacyPolicyUrl = "https://alexandrewillame.github.io/soft-color-calibrator/privacy.html";
-
-    /// <summary>The project on GitHub, where SoftCal for Windows is downloaded: this app does nothing without it.</summary>
-    private const string ProjectUrl = "https://github.com/alexandrewillame/soft-color-calibrator";
-
-    /// <summary>Where the Windows app is downloaded: the link the user sends to their PC.</summary>
-    private const string DownloadUrl = ProjectUrl + "/releases/latest";
-
-    /// <summary>Set once a PC has connected: SoftCal is installed there, so the offer to send its link goes.</summary>
-    private const string PcSeen = "pc-seen";
-
-    private static readonly Color Background = Color.Rgb(16, 18, 22);
-    private static readonly Color Dim = Color.Rgb(150, 160, 175);
-    private static readonly Color Bright = Color.Rgb(240, 243, 247);
-    private static readonly Color Good = Color.Rgb(110, 210, 140);
+    private Color Background => Light ? Color.Rgb(244, 247, 252) : Color.Rgb(16, 18, 22);
+    private bool Light => (Resources?.Configuration?.UiMode & UiMode.NightMask) == UiMode.NightNo;
+    private Color Dim => Light ? Color.Rgb(65, 79, 102) : Color.Rgb(150, 160, 175);
+    private Color Bright => Light ? Color.Rgb(15, 28, 45) : Color.Rgb(240, 243, 247);
+    private Color Good => Light ? Color.Rgb(18, 100, 64) : Color.Rgb(110, 210, 140);
     private static readonly Color Warn = Color.Rgb(240, 190, 90);
-    private static readonly Color Card = Color.Rgb(28, 33, 42);
     private static readonly Color Accent = Color.Rgb(61, 139, 253);
 
-    private readonly CancellationTokenSource _serving = new();
+    private CancellationTokenSource? _serving;
+    private Button _restart = null!;
+    private string? _consumed;
+    private DesktopInvite? _invite;
+    private TextView _lens = null!;
+    private TextView _details = null!;
+    private float _brightness;
+    private static string Local(string en, string zh) => Texts.Language.Code == "zh-Hans" ? zh : en;
     private PhoneCamera? _camera;
     private PhoneServer? _server;
     private Network? _network;
@@ -61,18 +50,11 @@ public sealed class MainActivity : Activity
     private ISurfaceHolder? _holder;
     private MeasuredOverlay _overlay = null!;
     private TextView _sending = null!;
-    private TextView _code = null!;
     private TextView _status = null!;
-    private TextView _note = null!;
     private TextView _hint = null!;
-    private TextView _getSoftCal = null!;
-    private View _sendLink = null!;
     private TextView _address = null!;
     private TextView _frames = null!;
     private TextView _problem = null!;
-    private TextView _adChoices = null!;
-    private FrameLayout _adSlot = null!;
-    private AdBanner? _ads;
     private PhoneServerStatus? _shown;
     private bool _measuring;
     private bool _started;
@@ -113,45 +95,47 @@ public sealed class MainActivity : Activity
         }
     }
 
-    protected override void OnPause()
+    protected override void OnStart()
     {
-        _ads?.Pause();
-        base.OnPause();
+        base.OnStart();
+        if (CheckSelfPermission(Android.Manifest.Permission.Camera) == Permission.Granted) StartAll();
     }
 
-    protected override void OnResume()
+    protected override void OnStop()
     {
-        base.OnResume();
-        _ads?.Resume();
+        StopAll();
+        base.OnStop();
     }
 
-    protected override void OnDestroy()
+    private void StopAll()
     {
-        _ads?.Close();
-        _serving.Cancel();
+        _started = false;
+        _shown = null;
+        SetMeasuring(false);
+        _ui?.RemoveCallbacksAndMessages(null);
+        _serving?.Cancel();
         _advertiser?.Unregister();
         _server?.Dispose();
         _turns?.Disable();
         _camera?.Dispose();
         _network?.Dispose();
-        _serving.Dispose();
-        base.OnDestroy();
+        _serving?.Dispose();
+        _serving = null;
+        _camera = null;
+        _network = null;
+        _server = null;
+        _advertiser = null;
+        _turns = null;
+        _before = default;
+        _invite = null;
     }
 
-    private static string Spaced(string code) => code.Length == 6 ? $"{code[..3]} {code[3..]}" : code;
-
-    /// <summary>The phone as its owner knows it ("Google Pixel 7"): the name the PC lists.</summary>
-    private static string PhoneName()
+    private void Restart()
     {
-        var maker = Build.Manufacturer ?? string.Empty;
-        var model = Build.Model ?? "Android phone";
-        return model.StartsWith(maker, StringComparison.OrdinalIgnoreCase) || maker.Length == 0
-            ? model
-            : char.ToUpperInvariant(maker[0]) + maker[1..] + " " + model;
+        StopAll();
+        StartAll();
     }
 
-    /// <summary>Starts the link and the announcement. The camera is not opened here: it opens when SoftCal needs a
-    /// picture or a measurement, and closes again when it has not for a while (see <see cref="PhoneCamera.IdleAfter"/>).</summary>
     private void StartAll()
     {
         if (_started)
@@ -162,53 +146,130 @@ public sealed class MainActivity : Activity
         _started = true;
         try
         {
-            var camera = _camera = PhoneCamera.Create(this);
-            camera.Faulted += (_, fault) => RunOnUiThread(() => ShowProblem(fault.Message));
-            camera.ModeChanged += (_, manual) => RunOnUiThread(() => SetMeasuring(manual));
-            _turns = new TurnWatcher(this, camera);
-            _turns.Enable();
-            SizePreview();
-
-            // The link runs even while the camera cannot open yet (another app has it): SoftCal then says so.
+            var profile = PhoneCamera.Discover(this).FirstOrDefault(p => !p.Front && p.Usable)
+                ?? throw new InvalidOperationException(Local("No compatible rear camera.", "后置相机不支持必要的曝光或白平衡控制。"));
+            var camera = OpenRear(profile with { SupportsSurvey = false });
             _network = new Network(this);
-            var version = PackageManager?.GetPackageInfo(PackageName!, 0)?.VersionName ?? "?";
-            var server = _server = new PhoneServer(camera, new PhoneDescription(Build.Manufacturer ?? string.Empty, Build.Model ?? string.Empty, "SoftCal Camera " + version));
-            server.StatusChanged += (_, status) => RunOnUiThread(() => Show(status));
-            _ = Task.Run(() => server.RunAsync(_serving.Token));
-            _advertiser = new Advertiser(this);
-            _advertiser.Failed += (_, line) => RunOnUiThread(() => ShowProblem(line));
-            _advertiser.Register(PhoneName(), server.Port);
-            Show(new PhoneServerStatus(PhoneServerState.Waiting, server.Code, null, null));
-            ShowCameraState(camera);
-            Refresh();
-            StartAds();
+            _serving = new CancellationTokenSource();
+            _status.Text = Local("Scan the QR on your PC", "扫描电脑上的二维码");
+            _status.SetTextColor(Bright);
+            _hint.Text = Local("Use the same trusted Wi-Fi on both devices.", "让两台设备接入同一可信局域网，将后置主摄对准电脑配对页。");
+            _sending.Text = Local("Preview stays on this phone.", "预览仅在本机显示");
+            _address.Text = _frames.Text = string.Empty;
+            _restart.Visibility = ViewStates.Gone;
+            ShowProblem(null);
+            _ = ScanAsync(camera, _serving.Token);
         }
 #pragma warning disable CA1031 // Shown on the screen: there is nothing else this app can do.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            ShowProblem("SoftCal Camera could not start: " + ex.Message);
+            StopAll();
+            _status.Text = Local("Camera unavailable", "无法启动后摄");
+            _restart.Visibility = ViewStates.Visible;
+            ShowProblem(ex.Message);
         }
     }
 
-    /// <summary>After everything else, so it delays nothing; an ad that cannot start never stops the app.</summary>
-    private void StartAds()
+    private PhoneCamera OpenRear(SoftCal.Remote.CameraProfile profile)
     {
-#pragma warning disable CA1031 // The app works without ads, whatever is wrong with them on this phone.
+        var camera = PhoneCamera.Create(this, profile);
+        _turns?.Disable();
+        _camera?.Dispose();
+        _camera = camera;
+        SetMeasuring(false);
+        camera.Faulted += (_, fault) => RunOnUiThread(() =>
+        {
+            if (_camera != camera) return;
+            SetMeasuring(false);
+            ShowProblem(fault.Message);
+        });
+        camera.ModeChanged += (_, manual) => RunOnUiThread(() => { if (_camera == camera) SetMeasuring(manual); });
+        _lens.Text = Local("Rear camera", "后置主摄") + $" · {profile.Mode}";
+        _details.Text = (camera.ManualSensor ? $"ISO {camera.MinIso}–{camera.MaxIso}   ·   {camera.MinExposureNs / 1e6:0.###}–{camera.MaxExposureNs / 1e6:0.#} ms" : "AE · ISO AUTO") + "\n" +
+            $"AE-L {profile.AeLock}   AWB-L {profile.AwbLock}   AF {profile.FocusDiopters is > 0}   RAW {profile.RawSensor}\n" +
+            $"Camera2 · {profile.Sensor}   {profile.Levels}\nNR {profile.NoiseModes}   Tone {profile.ToneModes}   Edge {profile.EdgeModes}\n" +
+            $"{profile.Streams}\n{profile.ColorTransforms}";
+        _turns = new TurnWatcher(this, camera);
+        _turns.Enable();
+        SizePreview();
+        return camera;
+    }
+
+    private async Task ScanAsync(PhoneCamera camera, CancellationToken ct)
+    {
         try
         {
-            var ads = _ads = new AdBanner(this, _adSlot);
-            ads.ConsentChanged += (_, _) => _adChoices.Visibility = ads.ChoicesNeeded ? ViewStates.Visible : ViewStates.Gone;
-            ads.Start();
+            var reader = new ZXing.BarcodeReaderGeneric { AutoRotate = true };
+            reader.Options.PossibleFormats = [ZXing.BarcodeFormat.QR_CODE];
+            var until = SystemClock.ElapsedRealtime() + 180000;
+            while (!ct.IsCancellationRequested && _camera == camera && SystemClock.ElapsedRealtime() < until)
+            {
+                var pic = await camera.CaptureImageAsync(new RegionSpec(.5, .5, 1, 1, 1), 1, 0, 720, ct);
+                var parsed = await Task.Run(() =>
+                {
+                    var y = pic.Luma().Select(x => (byte)Math.Clamp(x, 0, 255)).ToArray();
+                    var result = reader.Decode(y, pic.Width, pic.Height, ZXing.RGBLuminanceSource.BitmapFormat.Gray8);
+                    return DesktopInvite.Parse(result?.Text);
+                }, ct);
+                ct.ThrowIfCancellationRequested();
+                if (parsed is not null && parsed.Service != _consumed && camera == _camera)
+                {
+                    _invite = parsed;
+                    _consumed = parsed.Service;
+                    Listen(camera, parsed, ct);
+                    return;
+                }
+                await Task.Delay(250, ct);
+            }
+            if (!ct.IsCancellationRequested) Finish(Local("Scan timed out", "扫码超时，请在电脑刷新二维码"));
         }
+        catch (System.OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Log.Warn("SoftCal", "No ads: " + ex.Message);
+            if (!ct.IsCancellationRequested && camera == _camera) Finish(ex.Message);
         }
-#pragma warning restore CA1031
     }
 
-    /// <summary>The preview's surface takes the camera's preview size; once it has it, the camera draws on it.</summary>
+    private void Finish(string message)
+    {
+        StopAll();
+        _status.Text = message;
+        _status.SetTextColor(Bright);
+        _sending.Text = Local("Camera off", "相机已释放");
+        _hint.Text = Local("Refresh the QR on the PC to pair again.", "重新配对时，请先在电脑上刷新二维码。");
+        _address.Text = _frames.Text = string.Empty;
+        _overlay.Invalidate();
+        _restart.Visibility = ViewStates.Visible;
+    }
+
+    private void Listen(PhoneCamera camera, DesktopInvite invite, CancellationToken ct)
+    {
+        var version = PackageManager?.GetPackageInfo(PackageName!, 0)?.VersionName ?? "?";
+        var server = _server = new PhoneServer(camera, new PhoneDescription(Build.Manufacturer ?? string.Empty,
+            Build.Model ?? string.Empty, "SoftCal Camera " + version), invite);
+        server.StatusChanged += (_, state) => RunOnUiThread(() =>
+        {
+            if (_server != server) return;
+            if (state.State == PhoneServerState.Waiting && (_shown?.State == PhoneServerState.Connected || state.Message != null))
+            {
+                Finish(Local("Disconnected", "连接已结束"));
+                return;
+            }
+            Show(state);
+        });
+        Show(new PhoneServerStatus(PhoneServerState.Waiting, "", null, null));
+        _ = Task.Run(() => server.RunAsync(ct), ct);
+        _advertiser = new Advertiser(this);
+        _advertiser.Failed += (_, _) => RunOnUiThread(() =>
+        {
+            if (_server == server) ShowProblem(Local("Type the phone address on your PC.", "请在电脑输入下方手机地址。"));
+        });
+        _advertiser.Register(invite.Service, server.Port);
+        _restart.Visibility = ViewStates.Visible;
+        Refresh();
+    }
+
     private void SizePreview()
     {
         if (_camera is not { } camera || _holder is not { } holder)
@@ -244,6 +305,11 @@ public sealed class MainActivity : Activity
             return;
         }
 
+        if (_shown?.State != PhoneServerState.Connected && _invite is { Valid: false })
+        {
+            Finish(Local("Invitation expired", "配对码已过期"));
+            return;
+        }
         var addresses = _network.LocalAddresses();
         _address.Text = addresses.Count == 0
             ? Tr("Not on Wi-Fi: connect the phone to the same network as the PC.")
@@ -276,162 +342,39 @@ public sealed class MainActivity : Activity
             _frames.SetTextColor(!camera.IsOpen || flowing ? Dim : Warn);
         }
 
-        string text;
-        if (_shown is not { State: PhoneServerState.Connected })
-        {
-            text = "Sending nothing: SoftCal is not connected.";
-        }
-        else if (statistics >= 0.5)
-        {
-            var source = _camera is { MeasuresRaw: true } ? " (from the sensor's raw data, before any processing)" : string.Empty;
-            text = string.Create(CultureInfo.InvariantCulture, $"Sending to SoftCal: the average color of the outlined area{source}, {statistics:0} times a second (no pictures).");
-            if (pictures >= 0.2)
-            {
-                text += " And the camera's view, in gray.";
-            }
-        }
-        else if (pictures >= 0.2)
-        {
-            text = string.Create(CultureInfo.InvariantCulture, $"Sending to SoftCal: the camera's view, in gray, {pictures:0.#} pictures a second.");
-        }
-        else
-        {
-            text = "Connected: sending nothing right now.";
-        }
-
-        _sending.Text = Tr(text);
-        _sending.SetTextColor(statistics >= 0.5 || pictures >= 0.2 ? Good : Dim);
+        _sending.Text = statistics > .5 ? Local("Measuring · local preview", "测量中 · 仅发送统计数据") :
+            Local("Preview stays on this phone.", "预览仅在本机显示");
     }
 
     private void Show(PhoneServerStatus status)
     {
         _shown = status;
-        _code.Text = Directed(Spaced(status.Code));
-        if (status.State == PhoneServerState.Connected)
-        {
-            _status.Text = _measuring ? Tr("Measuring: keep the phone still.") : TrFormat("Connected to {0}", status.Peer);
-            _status.SetTextColor(Good);
-            _hint.Text = Tr("Place the phone as SoftCal shows: its back camera, in its black tube, against the outlined area.");
-        }
-        else
-        {
-            SetMeasuring(false);
-            _status.Text = Tr("Waiting for SoftCal on the PC…");
-            _status.SetTextColor(Bright);
-            _hint.Text = Tr("In SoftCal on the PC, choose Phone in the camera step, then type this code.");
-        }
-
-        // Where to get SoftCal, while no PC is connected. The offer to send its link goes for good once a PC has connected.
         var connected = status.State == PhoneServerState.Connected;
-        var settings = GetPreferences(FileCreationMode.Private)!;
-        if (connected && !settings.GetBoolean(PcSeen, false))
-        {
-            settings.Edit()!.PutBoolean(PcSeen, true)!.Apply();
-        }
-
-        _sendLink.Visibility = settings.GetBoolean(PcSeen, false) ? ViewStates.Gone : ViewStates.Visible;
-        _getSoftCal.Visibility = connected ? ViewStates.Gone : ViewStates.Visible;
-
-        // What just happened (SoftCal disconnected, a new code after wrong ones), under the state.
-        _note.Text = Tr(status.Message);
-        _note.Visibility = status.Message is null ? ViewStates.Gone : ViewStates.Visible;
+        _status.SetTextColor(connected ? Good : Bright);
+        _status.Text = _measuring ? Local("Measuring", "正在测量") :
+            connected ? Local("Connected", "已连接电脑") : Local("Waiting for PC", "已扫码，等待电脑连接");
+        _hint.Text = _measuring ? Local("Keep still. Follow progress on the PC.", "保持手机稳定，进度见电脑。") :
+            connected ? Local("When the dot appears, align the rear camera.", "等电脑出现圆心，竖放手机，后置主摄对准圆心。") :
+            Local("If needed, enter this address on the PC.", "若未自动连接，请在电脑输入下方手机地址。");
+        _restart.Visibility = connected ? ViewStates.Gone : ViewStates.Visible;
     }
 
-    /// <summary>The screen dims while the camera is locked for measuring (less heat), the preview still visible.</summary>
     private void SetMeasuring(bool measuring)
     {
-        if (_measuring == measuring)
-        {
-            return;
-        }
-
+        if (_measuring == measuring) return;
         _measuring = measuring;
         var attributes = Window!.Attributes!;
-        attributes.ScreenBrightness = measuring ? 0.15f : WindowManagerLayoutParams.BrightnessOverrideNone;
+        if (measuring) _brightness = attributes.ScreenBrightness;
+        attributes.ScreenBrightness = measuring ? 0.15f : _brightness;
         Window.Attributes = attributes;
-        if (_shown is { State: PhoneServerState.Connected } shown)
-        {
-            Show(shown);
-        }
+        if (_shown is { State: PhoneServerState.Connected } shown) Show(shown);
+        _overlay.Invalidate();
     }
-
-    /// <summary>The camera is open: nothing to say, unless it cannot measure.</summary>
-    private void ShowCameraState(PhoneCamera camera) => ShowProblem(camera.ManualSensor
-        ? null
-        : "This phone's camera does not let apps set its exposure: SoftCal can see through it but cannot measure with it.");
 
     private void ShowProblem(string? line)
     {
         _problem.Text = Tr(line);
         _problem.Visibility = line is null ? ViewStates.Gone : ViewStates.Visible;
-    }
-
-    /// <summary>A page in the phone's browser: the privacy policy, or the project where SoftCal is downloaded.</summary>
-    private void Open(string url)
-    {
-        try
-        {
-            StartActivity(new Intent(Intent.ActionView, Android.Net.Uri.Parse(url)));
-        }
-        catch (ActivityNotFoundException)
-        {
-            ShowProblem("No browser to open " + url);
-        }
-    }
-
-    /// <summary>A new email in the phone's own mail app, with the link and what to do with it: the user types their
-    /// address and sends it, then opens it on the PC. This app sends nothing itself.</summary>
-    private void EmailLink()
-    {
-        var mail = new Intent(Intent.ActionSendto, Android.Net.Uri.Parse(
-            $"mailto:?subject={Uri.EscapeDataString(Tr(LinkSubject))}&body={Uri.EscapeDataString(Tr(LinkText))}"));
-        try
-        {
-            StartActivity(mail);
-        }
-        catch (ActivityNotFoundException)
-        {
-            // No mail app: any other way to send a text.
-            ShareLink();
-        }
-    }
-
-    /// <summary>The same text through Android's share sheet (a chat with oneself, Quick Share to the PC, notes…).</summary>
-    private void ShareLink()
-    {
-        var send = new Intent(Intent.ActionSend);
-        send.SetType("text/plain");
-        send.PutExtra(Intent.ExtraSubject, Tr(LinkSubject));
-        send.PutExtra(Intent.ExtraText, Tr(LinkText));
-        StartActivity(Intent.CreateChooser(send, Tr("Send the link to your PC")));
-    }
-
-    private const string LinkSubject = "Install SoftCal on your Windows PC";
-
-    private const string LinkText =
-        "Open this link on your Windows 11 PC to install Soft Color Calibrator (free):\n"
-        + DownloadUrl + "\n\n"
-        + "1. Download the file ending in win-x64.zip and extract it to a folder where it will stay.\n"
-        + "2. Run SoftColorCalibrator.exe.\n"
-        + "3. In the Camera step, choose Phone and type the code SoftCal Camera shows on your phone.\n\n"
-        + "The PC and the phone must be on the same network.\n";
-
-    /// <summary>For whoever installs this app first: it does nothing without SoftCal on a PC, so its link can be sent
-    /// there.</summary>
-    private LinearLayout SendLinkCard()
-    {
-        var card = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical, Background = Rounded(Card) };
-        card.SetPadding(Dp(16), Dp(14), Dp(16), Dp(14));
-        card.AddView(Label("Not installed on your PC yet?", 16, Bright));
-        card.AddView(Label("This app works with Soft Color Calibrator, a free app for Windows 11. Send yourself the link and open it on your PC.", 14, Dim));
-        card.AddView(Gap(10));
-
-        var buttons = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal };
-        buttons.AddView(PushButton("Email me the link", Accent, EmailLink), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
-        buttons.AddView(new Space(this), new LinearLayout.LayoutParams(Dp(10), 1));
-        buttons.AddView(PushButton("Share…", Color.Rgb(48, 56, 70), ShareLink), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
-        card.AddView(buttons);
-        return card;
     }
 
     private Button PushButton(string text, Color color, Action click)
@@ -459,21 +402,19 @@ public sealed class MainActivity : Activity
         var page = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical };
         page.SetPadding(Dp(24), Dp(20), Dp(24), Dp(20));
 
-        // The app's name, and its privacy policy (Google Play asks for a link to it in the app as well).
+        // App header.
         var title = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Horizontal };
         title.SetGravity(GravityFlags.CenterVertical);
         title.AddView(Label("SoftCal Camera", 18, Dim), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
-        var privacy = Label("Privacy policy", 14, Dim);
-        privacy.PaintFlags |= PaintFlags.UnderlineText;
-        privacy.SetPaddingRelative(Dp(12), Dp(10), 0, Dp(10));
-        privacy.Click += (_, _) => Open(PrivacyPolicyUrl);
-        title.AddView(privacy);
         page.AddView(title);
+        _lens = Label(string.Empty, 14, Dim);
+        page.AddView(_lens);
         page.AddView(Gap(2));
 
         // What the camera sees, 3:4 as the phone stands, about a third of the screen tall; the area SoftCal measures is
         // outlined over it.
-        var height = (int)((Resources?.DisplayMetrics?.HeightPixels ?? 2000) * 0.34);
+        var height = Math.Min((int)((Resources?.DisplayMetrics?.HeightPixels ?? 2000) * 0.27),
+            (int)(((Resources?.DisplayMetrics?.WidthPixels ?? 1080) - Dp(56)) * 4 / 3d));
         var preview = new FrameLayout(this);
         preview.SetBackgroundColor(Color.Black);
         preview.LayoutParameters = new LinearLayout.LayoutParams(height * 3 / 4, height) { Gravity = GravityFlags.CenterHorizontal };
@@ -488,55 +429,30 @@ public sealed class MainActivity : Activity
         page.AddView(_sending);
         page.AddView(Gap(18));
 
-        page.AddView(Label("Code", 14, Dim));
-        _code = Label("––– –––", 48, Bright);
-        _code.Typeface = Typeface.Monospace;
-        _code.LetterSpacing = 0.06f;
-        page.AddView(_code);
         _hint = Label(string.Empty, 16, Dim);
         page.AddView(_hint);
-
-        // Whoever installs this app first learns where SoftCal for the PC is: a card that sends its link, until a PC has
-        // connected once, and the address to type on the PC, which also opens in the phone's browser.
-        _sendLink = SendLinkCard();
-        var cardPlace = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) { TopMargin = Dp(12) };
-        page.AddView(_sendLink, cardPlace);
-        var address = ProjectUrl["https://".Length..];
-        var offer = TrFormat("Get SoftCal for Windows, free: {0}", address);
-        var link = offer.IndexOf(address, StringComparison.Ordinal);
-        var line = new SpannableString(offer);
-        line.SetSpan(new UnderlineSpan(), link, link + address.Length, SpanTypes.ExclusiveExclusive);
-        line.SetSpan(new ForegroundColorSpan(Bright), link, link + address.Length, SpanTypes.ExclusiveExclusive);
-        _getSoftCal = Label(string.Empty, 15, Dim);
-        _getSoftCal.TextFormatted = line;
-        _getSoftCal.SetPadding(0, Dp(6), 0, 0);
-        _getSoftCal.Click += (_, _) => Open(ProjectUrl);
-        page.AddView(_getSoftCal);
-        page.AddView(Gap(16));
+        page.AddView(Gap(12));
+        _restart = PushButton(Local("Scan again", "重新扫码"), Accent, Restart);
+        page.AddView(_restart);
+        page.AddView(Gap(8));
         _status = Label("Starting the camera…", 20, Bright);
         page.AddView(_status);
-        _note = Label(string.Empty, 15, Dim);
-        _note.Visibility = ViewStates.Gone;
-        page.AddView(_note);
         page.AddView(Gap(10));
         _address = Label(string.Empty, 14, Dim);
         page.AddView(_address);
         _frames = Label(string.Empty, 14, Dim);
         page.AddView(_frames);
         page.AddView(Gap(10));
-        _problem = Label(string.Empty, 15, Warn);
+        _problem = Label(string.Empty, 15, Light ? Color.Rgb(146, 62, 0) : Warn);
         _problem.Visibility = ViewStates.Gone;
         page.AddView(_problem);
+        _details = Label("", 13, Dim);
+        _details.Visibility = ViewStates.Gone;
+        page.AddView(PushButton(Local("Camera details", "相机参数"), Color.Rgb(65, 79, 96), () =>
+            _details.Visibility = _details.Visibility == ViewStates.Visible ? ViewStates.Gone : ViewStates.Visible));
+        page.AddView(_details);
+        page.AddView(Label("© 2026 Alexandre Willame · GPL-3.0 · Modified 2026-12-31", 12, Dim));
 
-        // Only where the law asks for it, once Google has said so.
-        _adChoices = Label("Ad privacy choices", 14, Dim);
-        _adChoices.PaintFlags |= PaintFlags.UnderlineText;
-        _adChoices.SetPadding(0, Dp(10), 0, Dp(10));
-        _adChoices.Visibility = ViewStates.Gone;
-        _adChoices.Click += (_, _) => _ads?.ShowChoices();
-        page.AddView(_adChoices);
-
-        // Edge to edge (Android 15 and later): the system bars' room is kept free around the page.
         var root = new FrameLayout(this);
         root.SetBackgroundColor(Background);
         root.SetFitsSystemWindows(true);
@@ -545,12 +461,7 @@ public sealed class MainActivity : Activity
         var scroll = new ScrollView(this) { FillViewport = true };
         scroll.AddView(page);
 
-        // The ad stays below the page, never over it.
-        var column = new LinearLayout(this) { Orientation = Android.Widget.Orientation.Vertical };
-        column.AddView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, 0, 1));
-        _adSlot = new FrameLayout(this);
-        column.AddView(_adSlot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent) { TopMargin = Dp(8) });
-        root.AddView(column);
+        root.AddView(scroll);
         return root;
     }
 
@@ -596,15 +507,15 @@ public sealed class MainActivity : Activity
         private readonly Paint _line = new() { Color = Warn, StrokeWidth = 3 * (context.Resources?.DisplayMetrics?.Density ?? 2) };
         private readonly Paint _text = new() { Color = Warn, TextSize = TypedValue.ApplyDimension(ComplexUnitType.Sp, 13, context.Resources?.DisplayMetrics), AntiAlias = true };
 
-        private readonly Paint _off = new() { Color = Dim, TextSize = TypedValue.ApplyDimension(ComplexUnitType.Sp, 14, context.Resources?.DisplayMetrics), AntiAlias = true, TextAlign = Paint.Align.Center };
+        private readonly Paint _off = new() { Color = Color.LightGray, TextSize = TypedValue.ApplyDimension(ComplexUnitType.Sp, 14, context.Resources?.DisplayMetrics), AntiAlias = true, TextAlign = Paint.Align.Center };
 
         protected override void OnDraw(Canvas canvas)
         {
             base.OnDraw(canvas);
-            if (camera() is { IsOpen: false })
+            if (camera() is not { IsOpen: true })
             {
                 canvas.DrawText(Tr("Camera off"), Width / 2f, (Height / 2f) - _off.TextSize, _off);
-                canvas.DrawText(Tr("it starts when SoftCal needs it"), Width / 2f, (Height / 2f) + (_off.TextSize * 0.6f), _off);
+
                 return;
             }
 
@@ -612,6 +523,8 @@ public sealed class MainActivity : Activity
             {
                 return;
             }
+
+            if (measured.Region.Survey) return;
 
             // The region is given on the picture SoftCal sees (turned the way the phone stands); the preview is turned
             // by the sensor's mounting only.

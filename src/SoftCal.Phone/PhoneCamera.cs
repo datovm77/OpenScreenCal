@@ -1,3 +1,4 @@
+using CameraProfile = SoftCal.Remote.CameraProfile;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Android.Content;
@@ -13,7 +14,7 @@ using SoftCal.Remote;
 namespace SoftCal.Phone;
 
 /// <summary>
-/// The phone's main back camera through Camera2, as the link drives it. One repeating request feeds a small YUV reader
+/// The selected camera through Camera2, as the link drives it. One repeating request feeds a small YUV reader
 /// (about 640×480): automatic while the phone is being placed, manual once a measurement locks it — exposure, the
 /// lowest sensitivity, the daylight white-balance preset (≈ D65), the farthest focus (which blurs a screen a few
 /// centimetres away), and the processing that follows the scene switched off where the phone allows it (edge
@@ -86,6 +87,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
 
     /// <summary>The raw output failed to configure on this phone: measured from processed frames instead.</summary>
     private bool _rawBroken;
+    private volatile bool _disposed;
 
     /// <summary>The sensor's black level for each position of the 2×2 Bayer block, row by row, as the latest frame
     /// reported it (null: none reported; the fixed pattern counts).</summary>
@@ -105,22 +107,15 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
     private long _sequence;
     private long _framesSeen;
     private long _lastUse = System.Environment.TickCount64;
-    private int _lastStartedEpoch;
     private volatile int _deviceRotation;
 
-    private PhoneCamera(CameraManager manager, string id, CameraCharacteristics info)
+    private PhoneCamera(CameraManager manager, CameraProfile profile, CameraCharacteristics info)
     {
         _manager = manager;
-        _id = id;
-        _thread = new HandlerThread("SoftCal camera");
-        _thread.Start();
-        _handler = new Handler(_thread.Looper!);
-        _results = new Results(this);
-        _images = new ImageListener(this);
-        _idle = new Timer(_ => CloseWhenIdle(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
-
+        Profile = profile;
+        _id = profile.Id;
         var capabilities = Ints(info.Get(CameraCharacteristics.RequestAvailableCapabilities));
-        ManualSensor = capabilities.Contains((int)RequestAvailableCapabilities.ManualSensor);
+        ManualSensor = profile.Manual;
         ManualPostProcessing = capabilities.Contains((int)RequestAvailableCapabilities.ManualPostProcessing);
         _afModes = Ints(info.Get(CameraCharacteristics.ControlAfAvailableModes));
         _awbModes = Ints(info.Get(CameraCharacteristics.ControlAwbAvailableModes));
@@ -151,7 +146,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         var layout = Int(info.Get(CameraCharacteristics.SensorInfoColorFilterArrangement));
         var blackPattern = info.Get(CameraCharacteristics.SensorBlackLevelPattern)?.JavaCast<BlackLevelPattern>();
         _white = Int(info.Get(CameraCharacteristics.SensorInfoWhiteLevel)) ?? 0;
-        if (capabilities.Contains((int)RequestAvailableCapabilities.Raw) && rawSizes.Length > 0 && layout is >= 0 and <= 3 && blackPattern is not null && _white > 0)
+        if (profile.BayerUsable && capabilities.Contains((int)RequestAvailableCapabilities.Raw) && rawSizes.Length > 0 && layout is >= 0 and <= 3 && blackPattern is not null && _white > 0)
         {
             RawSize = rawSizes.MinBy(r => (long)r.Width * r.Height);
             _bayer = (BayerLayout)layout.Value;
@@ -165,6 +160,12 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         PreviewSize = ChooseSize(map.GetOutputSizes((int)ImageFormatType.Private) ?? [], 960, 720);
         _minFrameNs = Math.Max(1, map.GetOutputMinFrameDuration((int)ImageFormatType.Yuv420888, Size));
         _iso = MinIso;
+        _thread = new HandlerThread("SoftCal camera");
+        _thread.Start();
+        _handler = new Handler(_thread.Looper!);
+        _results = new Results(this);
+        _images = new ImageListener(this);
+        _idle = new Timer(_ => CloseWhenIdle(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
     }
 
     /// <summary>Something went wrong outside a command (another app took the camera, Android closed it).</summary>
@@ -251,35 +252,71 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
                 skew > 0 ? skew / 1e9 / Size.Height : null,
                 [.. Presets.Where(p => _awbModes.Contains((int)p.Mode)).Select(p => p.Name)],
                 MinimumFocusDiopters,
-                MeasuresRaw);
+                MeasuresRaw, Profile with { BayerUsable = MeasuresRaw });
         }
     }
 
     public double Now => SystemClock.ElapsedRealtimeNanos() / 1e9;
 
-    /// <summary>The main back camera: the first one facing back that lets apps set its exposure, else the first facing back.</summary>
-    public static PhoneCamera Create(Context context)
+    public CameraProfile Profile { get; }
+    private int _lockedIso;
+    private volatile bool _monitorLock;
+    private int _badResults;
+
+    private static CameraManager Manager(Context context) =>
+        (CameraManager?)context.GetSystemService(Context.CameraService) ?? throw new InvalidOperationException("No camera service.");
+
+    public static PhoneCamera Create(Context context, CameraProfile profile)
     {
-        var manager = (CameraManager?)context.GetSystemService(Context.CameraService) ?? throw new InvalidOperationException("This phone has no camera service.");
-        string? fallback = null;
+        var manager = Manager(context);
+        using var info = manager.GetCameraCharacteristics(profile.Id);
+        return new PhoneCamera(manager, profile, info);
+    }
+
+    public static List<CameraProfile> Discover(Context context)
+    {
+        var manager = Manager(context);
+        var profiles = new List<CameraProfile>();
         foreach (var id in manager.GetCameraIdList())
         {
-            var info = manager.GetCameraCharacteristics(id);
-            if (Int(info.Get(CameraCharacteristics.LensFacing)) != (int)LensFacing.Back)
+            try
             {
-                continue;
+                using var c = manager.GetCameraCharacteristics(id);
+                var facing = Int(c.Get(CameraCharacteristics.LensFacing));
+                if (facing != (int)LensFacing.Back && facing != (int)LensFacing.Front) continue;
+                var map = c.Get(CameraCharacteristics.ScalerStreamConfigurationMap)?.JavaCast<StreamConfigurationMap>();
+                if (map?.GetOutputSizes((int)ImageFormatType.Yuv420888) is not { Length: > 0 } yuv) continue;
+                var caps = Ints(c.Get(CameraCharacteristics.RequestAvailableCapabilities));
+                bool Has(RequestAvailableCapabilities cap) => caps.Contains((int)cap);
+                var manual = Has(RequestAvailableCapabilities.ManualSensor)
+                    && c.Get(CameraCharacteristics.SensorInfoExposureTimeRange) is not null
+                    && c.Get(CameraCharacteristics.SensorInfoSensitivityRange) is not null;
+                var awb = Ints(c.Get(CameraCharacteristics.ControlAwbAvailableModes));
+                var raw = map.GetOutputSizes((int)ImageFormatType.RawSensor) ?? [];
+                var black = c.Get(CameraCharacteristics.SensorBlackLevelPattern)?.JavaCast<BlackLevelPattern>();
+                var white = Int(c.Get(CameraCharacteristics.SensorInfoWhiteLevel));
+                var cfa = Int(c.Get(CameraCharacteristics.SensorInfoColorFilterArrangement));
+                var b = black is null ? [] : Enumerable.Range(0, 4).Select(i => black.GetOffsetForIndex(i % 2, i / 2)).ToArray();
+                var usable = Has(RequestAvailableCapabilities.Raw) && raw.Length > 0 && cfa is >= 0 and <= 3
+                    && white > 0 && b.Length == 4 && b.All(x => x >= 0 && x < white);
+                string Modes(CameraCharacteristics.Key? key) => string.Join(",", Ints(c.Get(key)));
+                profiles.Add(new CameraProfile(id, facing == (int)LensFacing.Front,
+                    Has(RequestAvailableCapabilities.Raw), usable, manual, Has(RequestAvailableCapabilities.ManualPostProcessing),
+                    Has(RequestAvailableCapabilities.ReadSensorSettings), Bool(c.Get(CameraCharacteristics.ControlAeLockAvailable)) == true,
+                    Bool(c.Get(CameraCharacteristics.ControlAwbLockAvailable)) == true, Presets.Any(p => awb.Contains((int)p.Mode)),
+                    Float(c.Get(CameraCharacteristics.LensInfoMinimumFocusDistance)),
+                    $"YUV {string.Join(" ", yuv.Select(s => s.ToString()))} | RAW {string.Join(" ", raw.Select(s => s.ToString()))}",
+                    Modes(CameraCharacteristics.NoiseReductionAvailableNoiseReductionModes),
+                    Modes(CameraCharacteristics.TonemapAvailableToneMapModes), Modes(CameraCharacteristics.EdgeAvailableEdgeModes),
+                    $"{c.Get(CameraCharacteristics.SensorColorTransform1)} / {c.Get(CameraCharacteristics.SensorColorTransform2)}",
+                    $"{string.Join("/", b)} → {white} · CFA {cfa}", $"{c.Get(CameraCharacteristics.SensorInfoPixelArraySize)}"));
             }
-
-            fallback ??= id;
-            if (Ints(info.Get(CameraCharacteristics.RequestAvailableCapabilities)).Contains((int)RequestAvailableCapabilities.ManualSensor))
+            catch (Exception ex) when (ex is Java.Lang.Exception or CameraAccessException or InvalidOperationException)
             {
-                return new PhoneCamera(manager, id, info);
+                Android.Util.Log.Warn("SoftCal", $"Camera {id}: {ex.Message}");
             }
         }
-
-        return fallback is null
-            ? throw new InvalidOperationException("This phone has no camera on its back.")
-            : new PhoneCamera(manager, fallback, manager.GetCameraCharacteristics(fallback));
+        return [.. CameraProfile.Ranked(profiles)];
     }
 
     /// <summary>Opens the camera (again, after Android took it away) and starts it in automatic. One opening at a time:
@@ -289,6 +326,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         await _opening.WaitAsync().ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_session is not null)
             {
                 return;
@@ -296,7 +334,9 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
 
             var opened = new TaskCompletionSource<CameraDevice>(TaskCreationOptions.RunContinuationsAsynchronously);
             _manager.OpenCamera(_id, new DeviceCallback(this, opened), _handler);
-            var device = await opened.Task.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var registration = timeout.Token.Register(() => opened.TrySetException(new TimeoutException("Camera open timed out.")));
+            var device = await opened.Task.ConfigureAwait(false);
             var reader = ImageReader.NewInstance(Size.Width, Size.Height, ImageFormatType.Yuv420888, 4);
             try
             {
@@ -311,6 +351,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
                 int epoch;
                 lock (_gate)
                 {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
                     _device = device;
                     _reader = reader;
                     _session = session;
@@ -337,12 +378,24 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
     public async Task<IReadOnlyList<ControlState>> PrepareAsync(LockSettings settings, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        if (!ManualSensor)
-        {
-            throw new InvalidOperationException("This phone's camera does not let apps set its exposure, so it cannot measure.");
-        }
-
+        if (!Profile.Usable) throw new InvalidOperationException("Choose another camera with exposure and white balance control.");
         await EnsureOpenAsync().ConfigureAwait(false);
+        _monitorLock = false;
+        if (!ManualSensor || !Profile.Preset)
+        {
+            // Meter the displayed white patch before holding auto controls.
+            int autoEpoch;
+            lock (_gate) autoEpoch = ++_epoch;
+            var metering = WaitForResult(autoEpoch, 18);
+            Repeat(AutoRequest(), autoEpoch);
+            using var auto = await metering.WaitAsync(LockTimeout, cancellationToken).ConfigureAwait(false);
+            if (!ManualSensor)
+            {
+                _lockedIso = Int(auto.Get(CaptureResult.SensorSensitivity)) ?? 0;
+                if (_lockedIso <= 0 || Long(auto.Get(CaptureResult.SensorExposureTime)) is not > 0)
+                    throw new InvalidOperationException("AE does not report ISO and exposure. Switch camera.");
+            }
+        }
         int epoch;
         int before;
         bool wasManual;
@@ -374,10 +427,18 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
 
         var settled = WaitForResult(epoch, 4);
         Repeat(ManualRequest(exposure), epoch);
-        var result = await settled.WaitAsync(LockTimeout + TimeSpan.FromSeconds(exposure * 4 / 1e9), cancellationToken).ConfigureAwait(false);
+        using var result = await settled.WaitAsync(LockTimeout + TimeSpan.FromSeconds(exposure * 4 / 1e9), cancellationToken).ConfigureAwait(false);
         var focus = HasFocus ? await SettleFocusAsync(epoch, exposure, cancellationToken).ConfigureAwait(false) : null;
         ModeChanged?.Invoke(this, true);
-        return Verify(result, exposure, focus);
+        if (!ManualSensor)
+        {
+            _exposureNs = exposure = Long(result.Get(CaptureResult.SensorExposureTime)) ?? 0;
+        }
+        _lockedIso = Int(result.Get(CaptureResult.SensorSensitivity)) ?? 0;
+        var report = Verify(result, exposure, focus);
+        _badResults = 0;
+        _monitorLock = true;
+        return report;
     }
 
     /// <summary>
@@ -425,7 +486,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
 
         try
         {
-            await waiter.Done.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            using var result = await waiter.Done.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch (TimeoutException)
@@ -446,7 +507,11 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         await EnsureOpenAsync().ConfigureAwait(false);
         if (!ManualSensor)
         {
-            throw new InvalidOperationException("This phone's camera does not let apps set its exposure.");
+            lock (_gate)
+            {
+                if (!_manual || _exposureNs <= 0 || !_monitorLock) throw new InvalidOperationException("AE lock lost.");
+                return new ExposureOutcome(_exposureNs / 1e9, _exposureNs / 1e9, _epoch);
+            }
         }
 
         var ns = Math.Clamp((long)Math.Round(seconds * 1e9), MinExposureNs, MaxExposureNs);
@@ -472,7 +537,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         double? actual = null;
         try
         {
-            var result = await first.WaitAsync(TimeSpan.FromSeconds(1.5 + (2 * ns / 1e9)), cancellationToken).ConfigureAwait(false);
+            using var result = await first.WaitAsync(TimeSpan.FromSeconds(1.5 + (2 * ns / 1e9)), cancellationToken).ConfigureAwait(false);
             actual = Long(result.Get(CaptureResult.SensorExposureTime)) / 1e9;
         }
         catch (TimeoutException)
@@ -480,6 +545,8 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
             // Frames of the new exposure still say which it is (their epoch); its exact value just is not known yet.
         }
 
+        if (Profile.Front && (actual is not > 0 || Math.Abs(actual.Value * 1e9 - ns) > ns * 0.10))
+            throw new InvalidOperationException("Exposure not confirmed. Switch camera.");
         return new ExposureOutcome(ns / 1e9, actual, epoch);
     }
 
@@ -526,6 +593,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
 
     public IDisposable StartStream(RegionSpec region, Action<FrameMessage> onFrame)
     {
+        if (region.Survey && (!Profile.SupportsSurvey || Profile.Front || !_manual)) throw new InvalidOperationException("Survey requires a locked rear camera.");
         var sink = new StreamSink(region, onFrame);
         lock (_gate)
         {
@@ -586,29 +654,29 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         lock (_gate)
         {
             wasManual = _manual;
+            _monitorLock = false;
             _manual = false;
             epoch = ++_epoch;
         }
 
-        if (_session is not null)
+        try
         {
-            Repeat(AutoRequest(), epoch);
+            if (_session is not null) Repeat(AutoRequest(), epoch);
         }
-
-        if (wasManual)
+        finally
         {
-            ModeChanged?.Invoke(this, false);
+            if (wasManual) ModeChanged?.Invoke(this, false);
+            Touch();
         }
-
-        Touch();
         return Task.CompletedTask;
     }
 
     public void Dispose()
     {
+        _disposed = true;
         _idle.Dispose();
         Close();
-        _rawReader?.Close();
+
         _thread.QuitSafely();
     }
 
@@ -858,7 +926,14 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
                 return;
             }
 
+            var wasRaw = _rawInSession is not null;
             var session = await CreateSessionAsync(device, reader).ConfigureAwait(false);
+            if (_monitorLock && wasRaw != (_rawInSession is not null))
+            {
+                session.Close();
+                OnLost("Camera stream format changed. Reconnect and start again.");
+                return;
+            }
             int epoch;
             bool manual;
             long exposure;
@@ -900,13 +975,21 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
     {
         var b = NewRequest();
         Put(b, CaptureRequest.ControlMode, (int)ControlMode.Auto);
-        Put(b, CaptureRequest.ControlAeMode, (int)ControlAEMode.Off);
-        Put(b, CaptureRequest.SensorExposureTime, exposureNs);
-        Put(b, CaptureRequest.SensorSensitivity, _iso);
-        Put(b, CaptureRequest.SensorFrameDuration, Math.Max(exposureNs, RawStreaming ? Math.Max(_minFrameNs, _rawMinFrameNs) : _minFrameNs));
-        if (_boostable)
+        if (!ManualSensor)
         {
-            Put(b, CaptureRequest.ControlPostRawSensitivityBoost, 100);
+            Put(b, CaptureRequest.ControlAeMode, (int)ControlAEMode.On);
+            Put(b, CaptureRequest.ControlAeLock, true);
+        }
+        else
+        {
+            Put(b, CaptureRequest.ControlAeMode, (int)ControlAEMode.Off);
+            Put(b, CaptureRequest.SensorExposureTime, exposureNs);
+            Put(b, CaptureRequest.SensorSensitivity, _iso);
+            Put(b, CaptureRequest.SensorFrameDuration, Math.Max(exposureNs, RawStreaming ? Math.Max(_minFrameNs, _rawMinFrameNs) : _minFrameNs));
+            if (_boostable)
+            {
+                Put(b, CaptureRequest.ControlPostRawSensitivityBoost, 100);
+            }
         }
 
         var preset = WhiteBalancePreset(_lock.WhiteBalanceKelvin);
@@ -917,7 +1000,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         else
         {
             Put(b, CaptureRequest.ControlAwbMode, (int)ControlAwbMode.Auto);
-            Put(b, CaptureRequest.ControlAwbLock, true);
+            if (Profile.AwbLock) Put(b, CaptureRequest.ControlAwbLock, true);
         }
 
         if (HasFocus)
@@ -944,7 +1027,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         Put(b, CaptureRequest.ControlVideoStabilizationMode, (int)ControlVideoStabilizationMode.Off);
         Put(b, CaptureRequest.ControlEffectMode, (int)ControlEffectMode.Off);
         Put(b, CaptureRequest.ControlSceneMode, (int)ControlSceneMode.Disabled);
-        Put(b, CaptureRequest.BlackLevelLock, true);
+        if (ManualSensor) Put(b, CaptureRequest.BlackLevelLock, true);
         switch (ToneCurve)
         {
             case TonemapMode.PresetCurve:
@@ -1035,16 +1118,17 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         // Sensors round exposure to whole rows and sensitivity to their gain steps: what matters is that both are held
         // where they were put, near what was asked.
         var exposure = Long(result.Get(CaptureResult.SensorExposureTime));
-        var exposureOk = exposure is { } e && Math.Abs(e - exposureNs) <= exposureNs * 0.1;
-        controls.Add(new ControlState("Exposure", exposureOk ? "Locked" : "VerifiedMismatch", exposureNs / 1e9, exposure / 1e9, "automatic exposure off"));
+        var exposureOk = exposure is > 0 and var e && (ManualSensor || Bool(result.Get(CaptureResult.ControlAeLock)) == true) && Math.Abs(e - exposureNs) <= exposureNs * 0.1;
+        controls.Add(new ControlState("Exposure", exposureOk ? "Locked" : "VerifiedMismatch", exposureNs / 1e9, exposure / 1e9, ManualSensor ? "automatic exposure off" : "AE lock"));
 
         var iso = Int(result.Get(CaptureResult.SensorSensitivity));
-        var isoOk = iso is { } i && Math.Abs(i - _iso) <= _iso * 0.1;
-        controls.Add(new ControlState("Gain", isoOk ? "Locked" : "VerifiedMismatch", _iso, iso, "ISO, the lowest"));
+        var wantedIso = ManualSensor ? _iso : _lockedIso;
+        var isoOk = iso is > 0 and var i && Math.Abs(i - wantedIso) <= wantedIso * 0.1;
+        controls.Add(new ControlState("Gain", isoOk ? "Locked" : "VerifiedMismatch", wantedIso, iso, ManualSensor ? "minimum ISO" : "held ISO"));
 
         var awb = Int(result.Get(CaptureResult.ControlAwbMode));
         var preset = WhiteBalancePreset(_lock.WhiteBalanceKelvin);
-        controls.Add(preset is { } p
+        controls.Add(MeasuresRaw ? new ControlState("WhiteBalance", "Locked", Note: "RAW bypasses AWB") : preset is { } p
             ? new ControlState("WhiteBalance", awb == (int)p.Mode ? "Locked" : "VerifiedMismatch", _lock.WhiteBalanceKelvin, p.Kelvin, $"{p.Name} preset")
             : new ControlState("WhiteBalance", Bool(result.Get(CaptureResult.ControlAwbLock)) == true ? "Locked" : "Failed", _lock.WhiteBalanceKelvin, null, "no preset: held where the automatic white balance was"));
 
@@ -1125,7 +1209,6 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         lock (_gate)
         {
             _epochOfFrame[timestamp] = epoch;
-            _lastStartedEpoch = epoch;
             Prune(_epochOfFrame);
         }
     }
@@ -1144,7 +1227,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
             Interlocked.Exchange(ref _lastExposureNs, e);
         }
 
-        if (RawStreaming && OperatingSystem.IsAndroidVersionAtLeast(28) && result.Get(CaptureResult.SensorDynamicBlackLevel) is { } dynamicBlack)
+        if (_rawInSession is not null && OperatingSystem.IsAndroidVersionAtLeast(28) && result.Get(CaptureResult.SensorDynamicBlackLevel) is { } dynamicBlack)
         {
             using (dynamicBlack)
             {
@@ -1157,6 +1240,21 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         }
 
         var epoch = request.Tag?.JavaCast<Java.Lang.Integer>().IntValue();
+        if (_monitorLock && epoch == Volatile.Read(ref _epoch))
+        {
+            var expected = Interlocked.Read(ref _exposureNs);
+            var iso = TakeInt(result.Get(CaptureResult.SensorSensitivity));
+            var preset = WhiteBalancePreset(_lock.WhiteBalanceKelvin);
+            var stable = exposure is > 0 and var duration && Math.Abs(duration - expected) <= expected * (ManualSensor ? .10 : .01)
+                && iso == _lockedIso
+                && (ManualSensor ? TakeInt(result.Get(CaptureResult.ControlAeMode)) == (int)ControlAEMode.Off
+                    : Bool(result.Get(CaptureResult.ControlAeLock)) == true)
+                && (MeasuresRaw || (preset is { } p ? TakeInt(result.Get(CaptureResult.ControlAwbMode)) == (int)p.Mode
+                    : Bool(result.Get(CaptureResult.ControlAwbLock)) == true));
+            _badResults = stable ? 0 : _badResults + 1;
+            if (_badResults == 2) Faulted?.Invoke(this, new FaultMessage("ControlChangedExternally", "Exposure, ISO or white balance changed. Reposition and retry."));
+        }
+
         List<ResultWaiter> done = [];
         List<ResultWaiter> stale = [];
         lock (_gate)
@@ -1259,9 +1357,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         long? exposureNs;
         lock (_gate)
         {
-            // A frame whose start was not seen takes the newest request's epoch (the rig skips the first frames
-            // after a change anyway).
-            epoch = _epochOfFrame.TryGetValue(timestamp, out var e) ? e : _lastStartedEpoch;
+            if (!_epochOfFrame.TryGetValue(timestamp, out epoch)) return;
             exposureNs = _exposureOfFrame.TryGetValue(timestamp, out var x) ? x : null;
             if (exposureNs is null && _exposureOfEpoch.TryGetValue(epoch, out var asked))
             {
@@ -1312,7 +1408,8 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
                 stats.Green,
                 stats.Blue,
                 stats.Pixels,
-                stats.Bands.Length > 0 ? stats.Bands : null));
+                stats.Bands.Length > 0 ? stats.Bands : null,
+                Survey: stream.Region.Survey ? ScreenSurvey.MeasureYuv(y, yStride, u, v, cStride, cPixel, image.Width, image.Height, rotation) : null));
         }
 
         foreach (var picture in pictures)
@@ -1365,7 +1462,7 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         long? exposureNs;
         lock (_gate)
         {
-            epoch = _epochOfFrame.TryGetValue(timestamp, out var e) ? e : _lastStartedEpoch;
+            if (!_epochOfFrame.TryGetValue(timestamp, out epoch)) return;
             exposureNs = _exposureOfFrame.TryGetValue(timestamp, out var x) ? x : null;
             if (exposureNs is null && _exposureOfEpoch.TryGetValue(epoch, out var asked))
             {
@@ -1388,11 +1485,13 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
         var planes = image.GetPlanes()!;
         using var buffer = planes[0].Buffer!;
         var stride = planes[0].RowStride / 2;
+        var pixelStride = planes[0].PixelStride;
         foreach (var plane in planes)
         {
             plane.Dispose();
         }
 
+        if (pixelStride != 2 || stride < image.Width) throw new InvalidOperationException("Unsupported RAW stride.");
         var bytes = new ReadOnlySpan<byte>((void*)JNIEnv.GetDirectBufferAddress(buffer.Handle), buffer.Capacity());
         var raw = MemoryMarshal.Cast<byte, ushort>(bytes);
         var black = _dynamicBlack ?? _black;
@@ -1410,7 +1509,8 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
                 stats.Green,
                 stats.Blue,
                 stats.Pixels,
-                stats.Bands.Length > 0 ? stats.Bands : null));
+                stats.Bands.Length > 0 ? stats.Bands : null,
+                Survey: stream.Region.Survey ? ScreenSurvey.MeasureRaw(raw, stride, _rawField, rotation, _bayer, black, _white) : null));
         }
     }
 
@@ -1435,18 +1535,24 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
     {
         CameraCaptureSession? session;
         CameraDevice? device;
-        ImageReader? reader;
+        ImageReader? reader, raw;
         List<ResultWaiter> waiters;
         List<PictureSink> pictures;
         lock (_gate)
         {
             (session, device, reader) = (_session, _device, _reader);
             (_session, _device, _reader) = (null, null, null);
+            raw = _rawReader;
+            _rawReader = null;
+            _monitorLock = false;
             _previewInSession = null;
             _rawInSession = null;
             waiters = [.. _waiters];
             pictures = [.. _pictures];
             _waiters.Clear();
+            _epochOfFrame.Clear();
+            _exposureOfFrame.Clear();
+            _dynamicBlack = null;
         }
 
         var closed = new InvalidOperationException("The phone's camera closed.");
@@ -1462,9 +1568,16 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
 
         try
         {
-            session?.Close();
-            device?.Close();
-            reader?.Close();
+            try { session?.Close(); }
+            finally
+            {
+                try { device?.Close(); }
+                finally
+                {
+                    try { reader?.Close(); }
+                    finally { raw?.Close(); }
+                }
+            }
         }
         catch (Java.Lang.Exception)
         {
@@ -1564,7 +1677,10 @@ internal sealed class PhoneCamera : IPhoneCamera, IDisposable
 
     private sealed class DeviceCallback(PhoneCamera owner, TaskCompletionSource<CameraDevice> opened) : CameraDevice.StateCallback
     {
-        public override void OnOpened(CameraDevice camera) => opened.TrySetResult(camera);
+        public override void OnOpened(CameraDevice camera)
+        {
+            if (owner._disposed || !opened.TrySetResult(camera)) camera.Close();
+        }
 
         public override void OnDisconnected(CameraDevice camera)
         {

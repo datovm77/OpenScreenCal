@@ -185,6 +185,12 @@ public static class DisplayAnalysis
         var tone = Tone(measurement);
         var channels = Channels(measurement);
         var steps = Steps(measurement);
+        if (measurement.ExposureSamples is not null)
+        {
+            // Shutter timing and ISP stability are additional assumptions, even when repeated pairs agree.
+            tone = tone with { Confidence = Confidence.Medium };
+            if (channels.Confidence == Confidence.High) channels = channels with { Confidence = Confidence.Medium };
+        }
         var contrast = Contrast(measurement);
         double? patternSpread = measurement.CheckerboardHalf is { } checker && measurement.GrayTree.Count > 0
             ? Math.Abs(checker.MatchedCode - measurement.GrayTree[0].Null.MatchedCode)
@@ -338,6 +344,12 @@ public static class DisplayAnalysis
 
             // Each channel reaches the reference's light at its own code m_c; at the gray's code it gives (gray / m_c)^γ
             // times that, γ being the curve's local slope.
+            if (level.Null.ReferenceSeconds is not null)
+            {
+                // Each exposure null refers to the same white, not to the previous tree level.
+                ratio = Vec3.One;
+                variance = Vec3.Zero;
+            }
             var gamma = Slope(i + 1);
             ratio = ratio.Scale(codes.Map(m => Math.Pow(gray / m, gamma)));
             var relative = errors.DivideBy(codes) * gamma;
@@ -447,6 +459,8 @@ public static class DisplayAnalysis
         var floor = Luma(measurement.BlackAtShortestExposure.Mean);
         var black = measurement.BlackForContrast;
         var white = measurement.WhiteForContrast;
+        if (black.ExposureSeconds == measurement.BlackAtShortestExposure.ExposureSeconds)
+            return new ContrastEstimate(double.NaN, false, Confidence.Low);
         var cameraGamma = measurement.LinearCamera ? 1 : AssumedCameraGamma;
         double Linear(double luma) => Math.Pow(Math.Clamp((luma - floor) / (255 - floor), 0, 1), cameraGamma);
         var noise = 3 * black.ChannelError(3) + 0.5;

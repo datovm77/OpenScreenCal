@@ -37,6 +37,8 @@ internal sealed class SimulatedPhoneCamera(SimulatedRig rig, double clockOffset,
     /// others): it measures from processed frames from then on.</summary>
     public bool LosesRawAtLock { get; set; }
 
+    public void WithLens(CameraProfile lens) => Capabilities = Capabilities with { Camera = lens };
+
     public double Now => rig.Now + clockOffset;
 
     public int Prepares => Volatile.Read(ref _prepares);

@@ -17,7 +17,7 @@ public readonly record struct ExposureOutcome(double Nominal, double? Actual, in
 public readonly record struct FocusOutcome(double? Reported, bool Moving, double Time);
 
 /// <summary>
-/// The phone's camera as the link drives it (the Android app implements it with Camera2, the iOS app with AVFoundation;
+/// The phone's camera as the link drives it (the Android app implements it with Camera2;
 /// tests with a simulated camera). It
 /// starts in automatic mode (exposure, white balance and focus follow the scene: for placing the phone), switches to
 /// manual with <see cref="PrepareAsync"/> and back with <see cref="RestoreAsync"/>. Frames go to a stream's callback

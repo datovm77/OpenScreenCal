@@ -4,16 +4,16 @@
         xmlns:lang="clr-namespace:SoftCal.Languages;assembly=SoftCal.Languages"
         xmlns:local="clr-namespace:SoftCal.App"
         Title="Soft Color Calibrator" Width="1060" Height="740" MinWidth="860" MinHeight="580"
-        WindowStartupLocation="CenterScreen" WindowState="Maximized" Icon="Assets/logo-128.png"
-        Background="{StaticResource BgBrush}" Foreground="{StaticResource TextBrush}">
+        WindowStartupLocation="CenterScreen" WindowState="Normal" Icon="Assets/logo-128.png"
+        Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}">
   <Window.Resources>
     <!-- One thing to fix before measuring, with the button that opens where to fix it. -->
     <DataTemplate x:Key="PreflightItemTemplate">
-      <Border Background="{StaticResource WarnSoftBrush}" CornerRadius="10" Padding="16,12" Margin="0,0,0,12">
+      <Border Background="{DynamicResource WarnSoftBrush}" CornerRadius="4" Padding="16,12" Margin="0,0,0,12">
         <DockPanel>
           <Button DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center" Content="{Binding ActionLabel}"
                   Visibility="{Binding ActionVisibility}" Click="PreflightAction_Click" />
-          <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Foreground="{StaticResource WarnBrush}" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Foreground="{DynamicResource WarnBrush}" VerticalAlignment="Center" />
         </DockPanel>
       </Border>
     </DataTemplate>
@@ -28,7 +28,7 @@
                      Foreground="{Binding StateBrush}" />
           <StackPanel VerticalAlignment="Center">
             <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="14.5" TextWrapping="Wrap" />
-            <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{StaticResource TextDimBrush}" />
+            <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{DynamicResource TextDimBrush}" />
           </StackPanel>
         </DockPanel>
       </Border>
@@ -45,37 +45,38 @@
     </Grid.RowDefinitions>
 
     <!-- The demo mode says what it is on every page, and frames the whole window in red. -->
-    <Border x:Name="SimulatorBanner" Grid.ColumnSpan="2" Visibility="Collapsed" Background="{StaticResource BadSoftBrush}" Padding="22,14">
+    <Border x:Name="SimulatorBanner" Grid.ColumnSpan="2" Visibility="Collapsed" Background="{DynamicResource BadSoftBrush}" Padding="22,14">
       <DockPanel>
         <Button x:Name="LeaveSimulatorButton" DockPanel.Dock="Right" Margin="20,0,0,0" VerticalAlignment="Center" Content="Leave demo mode" Click="LeaveSimulator_Click" />
         <TextBlock Text="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="26" VerticalAlignment="Center" Margin="0,0,16,0"
-                   Foreground="{StaticResource BadBrush}" />
+                   Foreground="{DynamicResource BadBrush}" />
         <StackPanel>
-          <TextBlock Text="Demo mode" FontSize="17" FontWeight="Bold" Foreground="{StaticResource BadBrush}" />
+          <TextBlock Text="Demo mode" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource BadBrush}" />
           <TextBlock TextWrapping="Wrap" Margin="0,3,0,0"
                      Text="Nothing is measured, and no setting of your monitor or of Windows is changed. The monitor, the camera and the results are made up: click through every page freely." />
         </StackPanel>
       </DockPanel>
     </Border>
     <Border x:Name="SimulatorFrame" Grid.ColumnSpan="2" Grid.RowSpan="2" Panel.ZIndex="1" Visibility="Collapsed" IsHitTestVisible="False"
-            BorderBrush="{StaticResource BadBrush}" BorderThickness="4" />
+            BorderBrush="{DynamicResource BadBrush}" BorderThickness="4" />
 
     <!-- Menu -->
-    <Border Grid.Row="1" Background="{StaticResource NavBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+    <Border Grid.Row="1" Background="{DynamicResource NavBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
       <DockPanel Margin="14,20,14,16">
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="6,0,0,18">
           <Image Source="Assets/logo-128.png" Width="40" Height="40" RenderOptions.BitmapScalingMode="HighQuality" />
           <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
             <TextBlock Text="Soft Color" FontSize="16" FontWeight="SemiBold" />
-            <TextBlock Text="Calibrator" FontSize="13" Foreground="{StaticResource TextDimBrush}" />
+            <TextBlock Text="Calibrator" FontSize="13" Foreground="{DynamicResource TextDimBrush}" />
           </StackPanel>
         </StackPanel>
         <DockPanel DockPanel.Dock="Bottom" Margin="10,14,6,0">
           <TextBlock Text="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center"
-                     Margin="0,0,10,0" Foreground="{StaticResource TextDimBrush}" />
+                     Margin="0,0,10,0" Foreground="{DynamicResource TextDimBrush}" />
+          <Button DockPanel.Dock="Top" x:Name="ThemeButton" Click="Theme_Click" Margin="0,0,0,5" />
           <ComboBox x:Name="LanguageBox" AutomationProperties.Name="Language" ToolTip="Language" SelectionChanged="Language_SelectionChanged" />
         </DockPanel>
-        <Expander DockPanel.Dock="Bottom" x:Name="AdvancedExpander" Header="Advanced" Foreground="{StaticResource TextDimBrush}">
+        <Expander DockPanel.Dock="Bottom" x:Name="AdvancedExpander" Header="Advanced" Foreground="{DynamicResource TextDimBrush}">
           <StackPanel Margin="0,6,0,0">
             <Button x:Name="ReportNavButton" Style="{StaticResource NavLinkButton}" Click="ReportNav_Click">
               <TextBlock Text="Full display report" TextWrapping="Wrap" />
@@ -102,20 +103,20 @@
 
     <!-- Content: centered, and no wider than reads well, on a large screen. -->
     <DockPanel Grid.Row="1" Grid.Column="1" Margin="36,26,36,20" MaxWidth="1120">
-      <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,12,0,0">
+      <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,14,0,0" Margin="0,12,0,0">
         <DockPanel>
           <Button x:Name="NextButton" DockPanel.Dock="Right" Content="Next" MinWidth="110" IsDefault="True"
                   Style="{StaticResource PrimaryButton}" Click="Next_Click"
                   ToolTipService.ShowOnDisabled="True" ToolTipService.InitialShowDelay="100" />
           <Button x:Name="BackButton" DockPanel.Dock="Right" Content="Back" MinWidth="90" Margin="0,0,10,0" Click="Back_Click" />
           <TextBlock x:Name="NextHint" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"
-                     Foreground="{StaticResource TextDimBrush}" />
+                     Foreground="{DynamicResource TextDimBrush}" />
         </DockPanel>
       </Border>
 
       <!-- Over every screen that measures: what must be off first (Night light, a color filter), checked continuously. -->
       <StackPanel DockPanel.Dock="Top" x:Name="BlockerBanner" Visibility="Collapsed" Margin="0,0,0,8">
-        <TextBlock Text="Turn this off to measure" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource WarnBrush}" Margin="0,0,0,10" />
+        <TextBlock Text="Turn this off to measure" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource WarnBrush}" Margin="0,0,0,10" />
         <ItemsControl x:Name="BlockerList" AutomationProperties.Name="Turn this off to measure" ItemTemplate="{StaticResource PreflightItemTemplate}" />
       </StackPanel>
 
@@ -135,7 +136,7 @@
             <StackPanel x:Name="StartWindows" Margin="0,0,0,10">
               <TextBlock Style="{StaticResource SectionTitle}" Text="In Windows" />
               <ItemsControl x:Name="StartList" Focusable="False" AutomationProperties.Name="In Windows" ItemTemplate="{StaticResource ChecklistRowTemplate}" />
-              <TextBlock x:Name="StartNothing" TextWrapping="Wrap" Margin="0,0,0,10" Foreground="{StaticResource GoodBrush}"
+              <TextBlock x:Name="StartNothing" TextWrapping="Wrap" Margin="0,0,0,10" Foreground="{DynamicResource GoodBrush}"
                          Text="✓ Nothing to turn off: Night light, color filters and the like are off." />
             </StackPanel>
 
@@ -145,26 +146,26 @@
               <StackPanel>
                 <DockPanel>
                   <TextBlock Text="&#xE916;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" Width="34" Margin="0,2,0,0"
-                             Foreground="{StaticResource AccentBrush}" />
+                             Foreground="{DynamicResource AccentBrush}" />
                   <StackPanel>
                     <TextBlock Text="Let the monitor warm up for 30 minutes" FontWeight="SemiBold" FontSize="14.5" TextWrapping="Wrap" />
-                    <TextBlock Text="Its brightness and colors settle while it warms up." TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{StaticResource TextDimBrush}" />
+                    <TextBlock Text="Its brightness and colors settle while it warms up." TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{DynamicResource TextDimBrush}" />
                   </StackPanel>
                 </DockPanel>
                 <DockPanel Margin="0,16,0,0">
                   <TextBlock Text="&#xE7F4;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" Width="34" Margin="0,2,0,0"
-                             Foreground="{StaticResource AccentBrush}" />
+                             Foreground="{DynamicResource AccentBrush}" />
                   <StackPanel>
                     <TextBlock Text="Turn off the monitor's automatic picture modes" FontWeight="SemiBold" FontSize="14.5" TextWrapping="Wrap" />
-                    <TextBlock Text="In the monitor's own menu: dynamic contrast, ECO or power saving, eye care or low blue light, automatic brightness." TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{StaticResource TextDimBrush}" />
+                    <TextBlock Text="In the monitor's own menu: dynamic contrast, ECO or power saving, eye care or low blue light, automatic brightness." TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{DynamicResource TextDimBrush}" />
                   </StackPanel>
                 </DockPanel>
                 <DockPanel Margin="0,16,0,0">
                   <TextBlock Text="&#xEA80;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" Width="34" Margin="0,2,0,0"
-                             Foreground="{StaticResource AccentBrush}" />
+                             Foreground="{DynamicResource AccentBrush}" />
                   <StackPanel>
                     <TextBlock Text="Keep the light in the room steady" FontWeight="SemiBold" FontSize="14.5" TextWrapping="Wrap" />
-                    <TextBlock Text="A dim room is best. Leave lamps and curtains as they are until the end." TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{StaticResource TextDimBrush}" />
+                    <TextBlock Text="A dim room is best. Leave lamps and curtains as they are until the end." TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{DynamicResource TextDimBrush}" />
                   </StackPanel>
                 </DockPanel>
               </StackPanel>
@@ -183,6 +184,7 @@
               </DockPanel>
             </Border>
 
+            <Button x:Name="ContactShortcut" Click="ContactShortcut_Click" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,0,0,12" />
             <ItemsControl x:Name="FindingList" AutomationProperties.Name="Things to fix first" ItemTemplate="{StaticResource PreflightItemTemplate}" />
 
             <Border Style="{StaticResource Card}">
@@ -199,7 +201,7 @@
                 <TextBlock Style="{StaticResource FieldLabel}" Text="Display" />
                 <ComboBox Grid.Row="1" x:Name="MonitorList" Margin="0,6,0,0" AutomationProperties.Name="Display" SelectionChanged="MonitorList_SelectionChanged" />
                 <TextBlock Grid.Row="1" x:Name="SimulatedMonitorText" Visibility="Collapsed" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold"
-                           Foreground="{StaticResource BadBrush}" Text="A pretend monitor (not yours)" />
+                           Foreground="{DynamicResource BadBrush}" Text="A pretend monitor (not yours)" />
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
                   <TextBlock VerticalAlignment="Center" Text="Panel type" />
@@ -270,10 +272,10 @@
                       </Button>
                     </StackPanel>
                     <TextBlock x:Name="DdcStatus" Margin="0,6,0,0" MaxWidth="420" HorizontalAlignment="Left" FontSize="12" TextWrapping="Wrap"
-                               Foreground="{StaticResource TextDimBrush}" AutomationProperties.LiveSetting="Polite" />
+                               Foreground="{DynamicResource TextDimBrush}" AutomationProperties.LiveSetting="Polite" />
                   </StackPanel>
                   <TextBlock Grid.Column="4" x:Name="ProfileColumnTitle" Style="{StaticResource SectionTitle}" Margin="0,4,0,0" TextWrapping="Wrap" />
-                  <Border Grid.Column="3" Grid.RowSpan="8" x:Name="ProfileColumnLine" Width="1" Margin="16,0" Background="{StaticResource LineBrush}" />
+                  <Border Grid.Column="3" Grid.RowSpan="8" x:Name="ProfileColumnLine" Width="1" Margin="16,0" Background="{DynamicResource LineBrush}" />
 
                   <TextBlock Grid.Row="1" Style="{StaticResource FieldLabel}" Text="Brightness" />
                   <TextBlock Grid.Row="1" Grid.Column="4" x:Name="ProfileBrightnessText" Style="{StaticResource ProfileValue}" AutomationProperties.HelpText="Brightness in the profile" />
@@ -333,8 +335,8 @@
                 </Grid>
 
                 <TextBlock x:Name="ProfileStatus" Margin="0,14,0,0" TextWrapping="Wrap"
-                           Foreground="{StaticResource TextDimBrush}" AutomationProperties.LiveSetting="Polite" />
-                <Expander x:Name="MoreSettingsExpander" Header="More settings (if your menu has them)" Margin="0,16,0,0" Foreground="{StaticResource TextDimBrush}">
+                           Foreground="{DynamicResource TextDimBrush}" AutomationProperties.LiveSetting="Polite" />
+                <Expander x:Name="MoreSettingsExpander" Header="More settings (if your menu has them)" Margin="0,16,0,0" Foreground="{DynamicResource TextDimBrush}">
                   <Grid Margin="0,10,0,0">
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="Auto" />
@@ -344,28 +346,28 @@
                       <RowDefinition Height="Auto" />
                       <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <CheckBox x:Name="HasGammaCheck" Content="Gamma setting" Margin="0,0,16,0" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}"
+                    <CheckBox x:Name="HasGammaCheck" Content="Gamma setting" Margin="0,0,16,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"
                               Checked="MonitorExtras_Changed" Unchecked="MonitorExtras_Changed" />
                     <DockPanel Grid.Column="1" Margin="0,5">
-                      <TextBlock DockPanel.Dock="Left" Text="choices" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{StaticResource TextDimBrush}" />
+                      <TextBlock DockPanel.Dock="Left" Text="choices" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource TextDimBrush}" />
                       <TextBox x:Name="GammaPresetsBox" MaxLength="200"
                                AutomationProperties.Name="Gamma choices" IsEnabled="{Binding IsChecked, ElementName=HasGammaCheck}"
                                ToolTip="In menu order, comma-separated: Gamma 1, Gamma 2, Gamma 3…" />
                     </DockPanel>
-                    <TextBlock Grid.Row="1" Style="{StaticResource FieldLabel}" Foreground="{StaticResource TextBrush}" Text="Shadow boost" />
+                    <TextBlock Grid.Row="1" Style="{StaticResource FieldLabel}" Foreground="{DynamicResource TextBrush}" Text="Shadow boost" />
                     <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="0,5">
                       <TextBox x:Name="BoostNameBox" Width="170" MaxLength="30" AutomationProperties.Name="Shadow boost name" TextChanged="MonitorExtras_Changed"
                                ToolTip="Its name in the menu, e.g. Black eQualizer or Dark Boost; leave empty if there is none" />
-                      <TextBlock Text="highest" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="{StaticResource TextDimBrush}" />
+                      <TextBlock Text="highest" VerticalAlignment="Center" Margin="12,0,6,0" Foreground="{DynamicResource TextDimBrush}" />
                       <TextBox x:Name="BoostMaxBox" Style="{StaticResource NumberBox}" AutomationProperties.Name="Shadow boost highest value"
                                PreviewTextInput="Digits_PreviewTextInput" TextChanged="MonitorForm_Changed" DataObject.Pasting="Digits_Pasting" />
                     </StackPanel>
                   </Grid>
                 </Expander>
                 <Expander x:Name="ProfilesExpander" Header="Profiles (optional): keep several sets of settings" Margin="0,8,0,0"
-                          Foreground="{StaticResource TextDimBrush}" Expanded="Profiles_Toggled" Collapsed="Profiles_Toggled">
-                  <StackPanel Margin="0,12,0,0" TextElement.Foreground="{StaticResource TextBrush}">
-                    <TextBlock TextWrapping="Wrap" Margin="0,0,0,12" Foreground="{StaticResource TextDimBrush}"
+                          Foreground="{DynamicResource TextDimBrush}" Expanded="Profiles_Toggled" Collapsed="Profiles_Toggled">
+                  <StackPanel Margin="0,12,0,0" TextElement.Foreground="{DynamicResource TextBrush}">
+                    <TextBlock TextWrapping="Wrap" Margin="0,0,0,12" Foreground="{DynamicResource TextDimBrush}"
                                Text="A profile remembers the monitor's settings under a name, for example one for the day and one for the night. You can skip this: SoftCal keeps your result in the profile chosen here by itself." />
                     <WrapPanel>
                       <ComboBox x:Name="ProfileBox" Width="190" Margin="0,0,8,8" AutomationProperties.Name="Profile" SelectionChanged="Profile_SelectionChanged" />
@@ -383,11 +385,11 @@
                         <RowDefinition Height="Auto" />
                       </Grid.RowDefinitions>
                       <Button x:Name="SaveProfileButton" Content="Save to profile" HorizontalAlignment="Stretch" Margin="0,0,14,8" Click="SaveProfile_Click" />
-                      <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,0,8" Foreground="{StaticResource TextDimBrush}"
+                      <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,0,8" Foreground="{DynamicResource TextDimBrush}"
                                  Text="The profile remembers the settings above. The monitor does not change. Asks first." />
                       <Button Grid.Row="1" x:Name="ApplyProfileButton" Content="Load to the monitor" HorizontalAlignment="Stretch" Margin="0,0,14,0" Click="ApplyProfile_Click"
                               ToolTip="Over DDC/CI where the monitor answers; the rest is said for its menu. Windows switches to the profile's calibration." />
-                      <TextBlock Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{StaticResource TextDimBrush}"
+                      <TextBlock Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource TextDimBrush}"
                                  Text="The monitor gets the settings the profile remembers. Asks first." />
                     </Grid>
                   </StackPanel>
@@ -413,39 +415,33 @@
             </Grid.ColumnDefinitions>
             <Border Style="{StaticResource Card}" Padding="12" VerticalAlignment="Top" Margin="0,0,20,0">
               <StackPanel>
-                <Grid MinHeight="200" MaxHeight="330" Background="Black">
-                  <Image x:Name="PreviewImage" Stretch="Uniform" AutomationProperties.Name="Camera view" />
-                  <local:TiltLevel x:Name="PreviewLevel" />
+                <Grid Height="244">
+                  <Image x:Name="DesktopQr" Width="232" Height="232" RenderOptions.BitmapScalingMode="NearestNeighbor"
+                         AutomationProperties.Name="SoftCal Camera QR" />
+                  <Border x:Name="ContactDiagram" Width="103" Height="192" CornerRadius="12"
+                          BorderBrush="{DynamicResource TextDimBrush}" BorderThickness="2" Visibility="Collapsed">
+                    <Ellipse Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Top"
+                             Margin="12" Stroke="{DynamicResource AccentBrush}" StrokeThickness="3"/>
+                  </Border>
                 </Grid>
                 <TextBlock x:Name="PreviewStatus" TextWrapping="Wrap" Margin="4,10,4,2" Text="Starting the camera view…" />
               </StackPanel>
             </Border>
             <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
               <StackPanel Margin="0,0,6,0">
-                <StackPanel x:Name="CameraKindPanel" Orientation="Horizontal" Margin="0,0,0,12">
-                  <RadioButton x:Name="UseWebcamRadio" Content="USB webcam" GroupName="CameraKind" IsChecked="True" Margin="0,0,22,0"
-                               Checked="CameraKind_Checked" AutomationProperties.Name="Measure with a USB webcam" />
-                  <RadioButton x:Name="UsePhoneRadio" Content="Phone" GroupName="CameraKind"
-                               Checked="CameraKind_Checked" AutomationProperties.Name="Measure with a phone running SoftCal Camera" />
-                </StackPanel>
-                <ComboBox x:Name="CameraList" Margin="0,0,0,18" AutomationProperties.Name="Camera" SelectionChanged="CameraList_SelectionChanged" />
-
-                <!-- The phone: found on the network (or its address typed), paired with the code it shows. -->
                 <Border x:Name="PhonePanel" Style="{StaticResource Card}" Padding="14" Visibility="Collapsed">
                   <StackPanel>
                     <StackPanel x:Name="PhonePairing">
-                      <TextBlock Text="Phone" FontWeight="SemiBold" Margin="0,0,0,4" />
-                      <ComboBox x:Name="PhoneList" IsEditable="True" AutomationProperties.Name="Phone, or its address"
-                                ToolTip="Phones running SoftCal Camera on this network, or the address a phone shows" />
-                      <TextBlock Text="Code shown on the phone" FontWeight="SemiBold" Margin="0,12,0,4" />
-                      <DockPanel>
-                        <Button x:Name="PhoneConnectButton" DockPanel.Dock="Right" Content="Connect" Margin="10,0,0,0"
-                                Style="{StaticResource PrimaryButton}" Click="PhoneConnect_Click" />
-                        <TextBox x:Name="PhoneCodeBox" MaxLength="9" FlowDirection="LeftToRight" FontSize="16" HorizontalContentAlignment="Center"
-                                 AutomationProperties.Name="Code shown on the phone" KeyDown="PhoneCodeBox_KeyDown" />
-                      </DockPanel>
+                      <Button x:Name="ScanButton" Click="Scan_Click" HorizontalAlignment="Left" Margin="0,0,0,10" />
+                      <Expander x:Name="ManualPhone" Margin="0,4,0,10">
+                        <StackPanel>
+                          <ComboBox x:Name="PhoneList" IsEditable="True" AutomationProperties.Name="IP / port" Margin="0,8,0,6"/>
+                          <Button x:Name="PhoneConnectButton" Content="Connect" HorizontalAlignment="Left"
+                                  Style="{StaticResource PrimaryButton}" Click="PhoneConnect_Click" />
+                        </StackPanel>
+                      </Expander>
                     </StackPanel>
-                    <TextBlock x:Name="PhoneStatus" TextWrapping="Wrap" Margin="0,10,0,0" Foreground="{StaticResource TextDimBrush}"
+                    <TextBlock x:Name="PhoneStatus" TextWrapping="Wrap" Margin="0,10,0,0" Foreground="{DynamicResource TextDimBrush}"
                                AutomationProperties.LiveSetting="Polite" />
                     <Button x:Name="PhoneDisconnectButton" Content="Disconnect" HorizontalAlignment="Left" Margin="0,10,0,0"
                             Visibility="Collapsed" Click="PhoneDisconnect_Click" />
@@ -453,19 +449,7 @@
                 </Border>
 
                 <TextBlock Style="{StaticResource SectionTitle}" Text="How to place it" />
-                <TextBlock x:Name="WebcamHowTo" TextWrapping="Wrap" LineHeight="22" Margin="0,0,0,18">
-                  <Run FontWeight="SemiBold" Text="1." /> <Run Text="Slide a black paper tube (8–10 cm) over the webcam." /><LineBreak />
-                  <Run FontWeight="SemiBold" Text="2." /> <Run Text="Rest it flat inside the outlined area, the dot inside the circle." /><LineBreak />
-                  <Run FontWeight="SemiBold" Text="3." /> <Run Text="Keep the room light as it is until the end." />
-                </TextBlock>
-                <TextBlock x:Name="PhoneHowTo" TextWrapping="Wrap" LineHeight="22" Margin="0,0,0,18" Visibility="Collapsed"
-                           ToolTip="The tube is shorter than the lens can focus: the screen's pixels blur together, as the measurement needs.">
-                  <Run FontWeight="SemiBold" Text="1." /> <Run x:Name="PhoneTubeRun" Text="Tape a black paper tube (about 4 cm) around the phone's main camera." /><LineBreak />
-                  <Run FontWeight="SemiBold" Text="2." /> <Run Text="Rest it flat inside the outlined area, the phone propped up, the dot inside the circle." /><LineBreak />
-                  <Run FontWeight="SemiBold" Text="3." /> <Run Text="Keep SoftCal Camera open in front, and the room light as it is." />
-                </TextBlock>
-                <CheckBox x:Name="CameraReadyCheck" Content="The camera is in place" FontWeight="SemiBold"
-                          Checked="NavInput_Changed" Unchecked="NavInput_Changed" />
+                <TextBlock x:Name="ContactHint" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,12" />
               </StackPanel>
             </ScrollViewer>
           </Grid>
@@ -490,13 +474,13 @@
                   <Button x:Name="AdviceCancelButton" Content="Cancel" MinWidth="90" Margin="10,0,0,0" IsEnabled="False" Click="AdviceCancel_Click" />
                 </StackPanel>
                 <ProgressBar x:Name="MeasureProgress" Height="8" Margin="0,18,0,8" Maximum="100" Value="0" />
-                <TextBlock x:Name="MeasurePhaseText" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" />
-                <TextBlock x:Name="MeasureAlertText" Foreground="{StaticResource WarnBrush}" TextWrapping="Wrap" Margin="0,8,0,0"
+                <TextBlock x:Name="MeasurePhaseText" Foreground="{DynamicResource TextDimBrush}" TextWrapping="Wrap" />
+                <TextBlock x:Name="MeasureAlertText" Foreground="{DynamicResource WarnBrush}" TextWrapping="Wrap" Margin="0,8,0,0"
                            Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive" />
               </StackPanel>
             </Border>
-            <Border x:Name="AdvicePanel" Visibility="Collapsed" CornerRadius="10" Padding="20" Margin="0,0,0,16"
-                    Background="{StaticResource AccentSoftBrush}" BorderBrush="{StaticResource AccentBrush}" BorderThickness="1">
+            <Border x:Name="AdvicePanel" Visibility="Collapsed" CornerRadius="4" Padding="20" Margin="0,0,0,16"
+                    Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
               <StackPanel>
                 <TextBlock x:Name="AdviceTopic" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,6" />
                 <TextBlock x:Name="AdviceText" TextWrapping="Wrap" Margin="0,0,0,14" />
@@ -534,7 +518,7 @@
                 </StackPanel>
               </StackPanel>
             </Border>
-            <Expander x:Name="DetailsExpander" Header="Details" Foreground="{StaticResource TextDimBrush}">
+            <Expander x:Name="DetailsExpander" Header="Details" Foreground="{DynamicResource TextDimBrush}">
               <DockPanel Margin="0,8,0,0">
                 <TextBlock DockPanel.Dock="Top" x:Name="MeterText" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.Name="Latest readings" />
                 <TextBox x:Name="AdviceLog" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Height="240"
@@ -550,7 +534,7 @@
             <TextBlock Style="{StaticResource StepTitle}" Text="Result" />
             <TextBlock x:Name="ResultHeadline" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap" />
             <TextBlock x:Name="ResultSubline" Style="{StaticResource Lead}" Margin="0,0,0,8" />
-            <TextBlock x:Name="ResultMeasuredText" TextWrapping="Wrap" Margin="0,0,0,16" Foreground="{StaticResource TextDimBrush}"
+            <TextBlock x:Name="ResultMeasuredText" TextWrapping="Wrap" Margin="0,0,0,16" Foreground="{DynamicResource TextDimBrush}"
                        AutomationProperties.Name="How this result was measured" />
             <Border Style="{StaticResource Card}" Padding="20,10">
               <StackPanel>
@@ -562,14 +546,14 @@
                     <ColumnDefinition Width="1.5*" MinWidth="80" />
                     <ColumnDefinition Width="140" />
                   </Grid.ColumnDefinitions>
-                  <TextBlock Text="SETTING" FontSize="11" Foreground="{StaticResource TextDimBrush}" />
-                  <TextBlock Grid.Column="1" Text="BEFORE" FontSize="11" Foreground="{StaticResource TextDimBrush}" />
-                  <TextBlock Grid.Column="3" Text="AFTER" FontSize="11" Foreground="{StaticResource TextDimBrush}" />
+                  <TextBlock Text="SETTING" FontSize="11" Foreground="{DynamicResource TextDimBrush}" />
+                  <TextBlock Grid.Column="1" Text="BEFORE" FontSize="11" Foreground="{DynamicResource TextDimBrush}" />
+                  <TextBlock Grid.Column="3" Text="AFTER" FontSize="11" Foreground="{DynamicResource TextDimBrush}" />
                 </Grid>
                 <ItemsControl x:Name="ResultRows" AutomationProperties.Name="Settings before and after">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                      <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,12">
+                      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,12">
                         <Grid>
                           <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="2*" MinWidth="120" />
@@ -583,14 +567,14 @@
                             <RowDefinition Height="Auto" />
                           </Grid.RowDefinitions>
                           <TextBlock Text="{Binding Setting}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,12,0" />
-                          <TextBlock Grid.Column="1" Text="{Binding Before}" FontSize="15" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,0,8,0" />
-                          <TextBlock Grid.Column="2" Text="{x:Static lang:Texts.Arrow}" FontSize="15" Foreground="{StaticResource TextDimBrush}" />
+                          <TextBlock Grid.Column="1" Text="{Binding Before}" FontSize="15" Foreground="{DynamicResource TextDimBrush}" TextWrapping="Wrap" Margin="0,0,8,0" />
+                          <TextBlock Grid.Column="2" Text="{x:Static lang:Texts.Arrow}" FontSize="15" Foreground="{DynamicResource TextDimBrush}" />
                           <TextBlock Grid.Column="3" Text="{Binding After}" FontSize="15" FontWeight="SemiBold" Foreground="{Binding AfterBrush}" TextWrapping="Wrap" Margin="0,0,8,0" />
-                          <Border Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Top" CornerRadius="10" Padding="10,2" Background="{Binding TagBackground}">
+                          <Border Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Top" CornerRadius="4" Padding="10,2" Background="{Binding TagBackground}">
                             <TextBlock Text="{Binding TagText}" FontSize="12" Foreground="{Binding TagForeground}" />
                           </Border>
                           <TextBlock Grid.Row="1" Grid.ColumnSpan="5" Text="{Binding Why}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                     Foreground="{StaticResource TextDimBrush}" />
+                                     Foreground="{DynamicResource TextDimBrush}" />
                         </Grid>
                       </Border>
                     </DataTemplate>
@@ -604,7 +588,7 @@
                 <ItemsControl x:Name="ResultLimits">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                      <TextBlock Text="{Binding StringFormat='•  {0}'}" TextWrapping="Wrap" Margin="0,0,0,6" Foreground="{StaticResource TextDimBrush}" />
+                      <TextBlock Text="{Binding StringFormat='•  {0}'}" TextWrapping="Wrap" Margin="0,0,0,6" Foreground="{DynamicResource TextDimBrush}" />
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -613,7 +597,7 @@
             <StackPanel Orientation="Horizontal">
               <Button x:Name="ResultAgainButton" Content="Measure again" MinWidth="130" Click="ResultAgain_Click" />
             </StackPanel>
-            <TextBlock x:Name="ResultSavedText" Margin="0,12,0,0" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" />
+            <TextBlock x:Name="ResultSavedText" Margin="0,12,0,0" Foreground="{DynamicResource TextDimBrush}" TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>
 
@@ -628,12 +612,12 @@
               </DockPanel>
             </Border>
             <ItemsControl x:Name="FinishList" Focusable="False" AutomationProperties.Name="Turn back on what you turned off" ItemTemplate="{StaticResource ChecklistRowTemplate}" />
-            <TextBlock x:Name="FinishNothing" TextWrapping="Wrap" Margin="0,0,0,16" Foreground="{StaticResource GoodBrush}"
+            <TextBlock x:Name="FinishNothing" TextWrapping="Wrap" Margin="0,0,0,16" Foreground="{DynamicResource GoodBrush}"
                        Text="✓ Nothing to turn back on: Night light and the like were already off when you opened SoftCal." />
             <Border Style="{StaticResource Card}" Padding="16,13">
               <StackPanel>
                 <TextBlock Text="The monitor's automatic picture modes" FontWeight="SemiBold" FontSize="14.5" TextWrapping="Wrap" />
-                <TextBlock TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{StaticResource TextDimBrush}"
+                <TextBlock TextWrapping="Wrap" Margin="0,3,0,0" Foreground="{DynamicResource TextDimBrush}"
                            Text="Best left off: they change the picture you have just adjusted. Turn on only what you miss, in the monitor's own menu." />
               </StackPanel>
             </Border>
@@ -660,14 +644,14 @@
               <ColumnDefinition Width="*" />
               <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <Border Background="{StaticResource CardBrush}" CornerRadius="10" Margin="0,0,12,0" Padding="12,10">
+            <Border Background="{DynamicResource CardBrush}" CornerRadius="4" Margin="0,0,12,0" Padding="12,10">
               <DockPanel>
-                <TextBlock DockPanel.Dock="Top" FontSize="12" Foreground="{StaticResource TextDimBrush}" TextWrapping="Wrap" Margin="0,0,0,6"
+                <TextBlock DockPanel.Dock="Top" FontSize="12" Foreground="{DynamicResource TextDimBrush}" TextWrapping="Wrap" Margin="0,0,0,6"
                            Text="Tone curve: light for each level, black (left) to white (right)" />
                 <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
-                  <TextBlock FontSize="12" Margin="0,0,14,0"><Run Foreground="{StaticResource AccentBrush}" Text="—" /> <Run Foreground="{StaticResource TextDimBrush}" Text="this report" /></TextBlock>
-                  <TextBlock x:Name="ToneEarlierLegend" FontSize="12" Margin="0,0,14,0" Visibility="Collapsed"><Run Foreground="Gray" Text="—" /> <Run Foreground="{StaticResource TextDimBrush}" Text="earlier report" /></TextBlock>
-                  <TextBlock FontSize="12"><Run Foreground="{StaticResource TextOffBrush}" Text="- -" /> <Run Foreground="{StaticResource TextDimBrush}" Text="gamma 2.2" /></TextBlock>
+                  <TextBlock FontSize="12" Margin="0,0,14,0"><Run Foreground="{DynamicResource AccentBrush}" Text="—" /> <Run Foreground="{DynamicResource TextDimBrush}" Text="this report" /></TextBlock>
+                  <TextBlock x:Name="ToneEarlierLegend" FontSize="12" Margin="0,0,14,0" Visibility="Collapsed"><Run Foreground="Gray" Text="—" /> <Run Foreground="{DynamicResource TextDimBrush}" Text="earlier report" /></TextBlock>
+                  <TextBlock FontSize="12"><Run Foreground="{DynamicResource TextOffBrush}" Text="- -" /> <Run Foreground="{DynamicResource TextDimBrush}" Text="gamma 2.2" /></TextBlock>
                 </WrapPanel>
                 <Canvas x:Name="ToneCanvas" ClipToBounds="True" FlowDirection="LeftToRight" SizeChanged="ToneCanvas_SizeChanged"
                         AutomationProperties.Name="Tone curve: measured points against gamma 2.2" />
@@ -697,7 +681,7 @@
               </ListView.View>
             </ListView>
           </DockPanel>
-          <Expander Header="Measurement log" Foreground="{StaticResource TextDimBrush}" Margin="0,0,0,10">
+          <Expander Header="Measurement log" Foreground="{DynamicResource TextDimBrush}" Margin="0,0,0,10">
             <TextBox x:Name="LogBox" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Height="150"
                      FontFamily="Consolas" AutomationProperties.Name="Report measurement log" />
           </Expander>
@@ -708,38 +692,44 @@
         <ScrollViewer x:Name="CalibrateStep" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="0,0,16,0">
             <TextBlock Style="{StaticResource StepTitle}" Text="Windows calibration file" />
-            <TextBlock Style="{StaticResource Lead}"
-                       Text="Optional: correction curves the graphics card applies to everything on screen." />
-            <WrapPanel Margin="0,0,0,8">
+            <TextBlock x:Name="SessionNotice" Style="{StaticResource Lead}" />
+            <WrapPanel x:Name="DemoToneOptions" Visibility="Collapsed" Margin="0,0,0,8">
               <TextBlock Text="Tone" VerticalAlignment="Center" Margin="0,0,8,0" FontWeight="SemiBold" />
               <ComboBox x:Name="ToneTargetBox" Width="250" SelectedIndex="0" AutomationProperties.Name="Tone target">
                 <ComboBoxItem Content="Gamma 2.2 (recommended)" />
                 <ComboBoxItem Content="sRGB curve (lighter near black)" />
                 <ComboBoxItem Content="Keep the display's own tone" />
+                <ComboBoxItem x:Name="Gamma24" />
+                <ComboBoxItem x:Name="CustomTone" />
               </ComboBox>
+              <TextBox x:Name="CustomGamma" Width="65" Margin="6,0" Visibility="Collapsed" />
               <CheckBox x:Name="NeutralGraysCheck" Content="Make grays neutral" IsChecked="True" VerticalAlignment="Center" Margin="16,0,0,0"
                         ToolTip="Corrects each color channel so grays have no tint. Unticked, only the tone is corrected." />
               <CheckBox x:Name="RefineCheck" Content="Second pass" IsChecked="True" VerticalAlignment="Center" Margin="16,0,0,0"
                         ToolTip="Measures again with the curves and refines them: more accurate, about 2 minutes more." />
             </WrapPanel>
+            <TextBlock x:Name="ToneHelp" Style="{StaticResource Hint}" />
             <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-              <TextBlock x:Name="CalibrationBaseText" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="460" Foreground="{StaticResource TextDimBrush}" />
+              <TextBlock x:Name="CalibrationBaseText" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="460" Foreground="{DynamicResource TextDimBrush}" />
               <CheckBox x:Name="RemeasureCheck" Content="Measure it again first" VerticalAlignment="Center" Margin="12,0,0,0" />
             </StackPanel>
             <WrapPanel Margin="0,0,0,4">
-              <Button x:Name="CalibrateStartButton" Content="Create" MinWidth="100" Margin="0,0,10,6" Style="{StaticResource PrimaryButton}" Click="CalibrateStart_Click"
-                      ToolTip="Measures the display with trial curves (2–3 minutes); the graphics card's curves are put back afterwards" />
+              <Button x:Name="CalibrateStartButton" Content="Create" MinWidth="100" Margin="0,0,10,6" Style="{StaticResource PrimaryButton}" Click="CalibrateStart_Click" />
               <Button x:Name="CalibrateCancelButton" Content="Cancel" MinWidth="90" Margin="0,0,20,6" IsEnabled="False" Click="CalibrateCancel_Click" />
               <Button x:Name="InstallButton" Content="Install…" MinWidth="90" Margin="0,0,10,6" IsEnabled="False" Click="Install_Click"
                       ToolTip="Makes Windows use the curves (no administrator prompt)" />
               <Button x:Name="DiscardButton" Content="Discard" MinWidth="90" Margin="0,0,0,6" IsEnabled="False" Click="Discard_Click" />
             </WrapPanel>
-            <CheckBox x:Name="HardwareCheck" Content="Use Windows 11's hardware calibration (experimental)" Margin="0,0,0,4" Checked="Hardware_Changed" Unchecked="Hardware_Changed"
-                      ToolTip="Used when you click Install: Windows applies the curves itself instead of SoftCal's loader." />
-            <TextBlock x:Name="HardwareText" Style="{StaticResource Lead}" Margin="28,0,0,6" Visibility="Collapsed"
-                       Text="Nothing runs in the background, and it also works with Auto Color Management on. It is not for HDR. How well it works depends on the graphics driver: click Verify after installing it." />
-            <CheckBox x:Name="SrgbColorsCheck" Content="Keep colors within sRGB (this monitor shows more)" Margin="28,0,0,8" Visibility="Collapsed"
-                      ToolTip="Stops a wide-gamut monitor from oversaturating ordinary pictures and websites. It uses the monitor's own data, not a measurement." />
+            <Viewbox x:Name="TrialChart" Height="140" HorizontalAlignment="Left" Visibility="Collapsed">
+              <Canvas x:Name="TrialLines" Width="360" Height="148" Background="{DynamicResource CardBrush}" />
+            </Viewbox>
+            <Expander x:Name="ReferenceTools" Margin="0,6">
+              <WrapPanel>
+                <Button x:Name="ImportReference" Click="ImportReference_Click" Margin="0,0,8,0" />
+                <Button x:Name="ExportReference" Click="ExportReference_Click" Margin="0,0,8,0" />
+                <Button x:Name="AnalyzeReference" Click="AnalyzeReference_Click" />
+              </WrapPanel>
+            </Expander>
             <Border Style="{StaticResource Card}" Padding="14">
               <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">

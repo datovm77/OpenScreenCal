@@ -35,7 +35,7 @@ public sealed partial class LanguagesTests
     {
         var language = Language(code);
         var shown = Files("src/SoftCal.App", "*.xaml").SelectMany(SourceTexts.OfXaml)
-            .Concat(new[] { "src/SoftCal.App", "src/SoftCal.Phone", "src/SoftCal.Phone.iOS" }.SelectMany(f => Files(f, "*.cs")).SelectMany(SourceTexts.OfCode))
+            .Concat(new[] { "src/SoftCal.App", "src/SoftCal.Phone" }.SelectMany(f => Files(f, "*.cs")).SelectMany(SourceTexts.OfCode))
             .Concat(Checklist.Items.SelectMany(i => new[] { i.Name, i.Why, i.After, i.Settings?.Label }).OfType<string>())
             .Distinct().ToList();
 
@@ -61,7 +61,7 @@ public sealed partial class LanguagesTests
         Texts.CodeFor(CultureInfo.GetCultureInfo(system)).Should().Be(expected);
     }
 
-    /// <summary>Android and iOS choose the language themselves, from the languages the apps declare to them.</summary>
+    /// <summary>Android chooses among the declared languages.</summary>
     [Fact]
     public void The_phone_apps_declare_every_language()
     {
@@ -70,8 +70,6 @@ public sealed partial class LanguagesTests
 
         Files(Android, "language.xml").Select(f => Declared().Match(Read(f)).Groups[1].Value).Should().BeEquivalentTo(codes);
         Declared().Matches(Read(Android + "/xml/languages.xml")).Select(m => m.Groups[1].Value).Should().BeEquivalentTo(codes);
-        var ios = Read("src/SoftCal.Phone.iOS/Info.plist");
-        codes.Should().OnlyContain(code => ios.Contains($"<string>{code}</string>", StringComparison.Ordinal));
     }
 
     private static string Read(string path) => File.ReadAllText(Path.Combine(SourceTexts.Root, path));

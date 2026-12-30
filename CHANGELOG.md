@@ -1,7 +1,16 @@
 # Changelog
 
-What changes in each version of Soft Color Calibrator (Windows) and SoftCal Camera (Android, iPhone and iPad). All the
-apps share one version number. The newest version comes first.
+## V1.0 · 2026-12-31
+
+基于 [Alexandre Willame 的 ca13383](https://github.com/alexandrewillame/soft-color-calibrator/commit/ca1338347627152d8b062245ef78d07988f7394f) 独立开发。
+
+- 移除 Android 广告依赖、商业推广和 iOS 构建目标。
+- 电脑显示临时二维码，Android 后置相机扫码并在本地预览。支持局域网发现及手动地址。
+- 新增后置相机贴屏向导、手动 RAW 采样、零校正对照、V10 三通道拟合和 V11 逐通道量化补偿。
+- 校色入口统一使用 Windows MHC2。对纯色输出进行独立复测，撤回临时配置，检查恢复。复测通过后由用户确认是否长期保留。
+- 首次发布仅提供源码。未完成跨设备精度和长期安装验收。
+
+以下为上游历史记录，旧版平台及分发方式仅供参考。
 
 ## 0.1.3
 

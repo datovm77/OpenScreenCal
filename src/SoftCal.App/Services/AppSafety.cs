@@ -15,6 +15,7 @@ internal static class AppSafety
 
     public static IReadOnlyList<IStateRestorer> Restorers { get; } =
     [
+        new MhcRecovery(),
         new GammaRampRestorer(),
         new CameraControlsRestorer(),
         new AdvancedColorRestorer(),

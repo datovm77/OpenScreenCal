@@ -1,319 +1,165 @@
-using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Input;
 using System.Windows.Media;
-using SoftCal.App.Services;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using SoftCal.Instruments.Phone;
-using SoftCal.Instruments.Webcam;
 using SoftCal.Remote;
 
 namespace SoftCal.App;
 
-/// <summary>
-/// Step 3 with a phone: SoftCal Camera open on a phone on the same network is found by name (or its address typed),
-/// and paired with the code it shows. The link stays open from step to step until it is disconnected, the phone goes
-/// away, or SoftCal closes; the phone puts its camera back in automatic whenever it drops.
-/// </summary>
 public partial class MainWindow
 {
     private PhoneFinder? _phoneFinder;
-    private IReadOnlyList<FoundPhone> _foundPhones = [];
     private PhoneClient? _phone;
+    private DesktopInvite? _invite;
     private bool _connectingPhone;
-
-    /// <summary>What the last attempt said (a wrong code, the phone gone…), until the next one.</summary>
     private string? _phoneNote;
-
-    /// <summary>The address the phone was reached at last time, put in the phone box until a phone is found.</summary>
-    private string? _lastPhoneAddress;
-
-    private bool UsePhone => !Simulated && UsePhoneRadio.IsChecked == true;
-
-    /// <summary>The phone to measure with: connected, and able to (manual exposure).</summary>
-    private PhoneClient? MeasuringPhone =>
-        UsePhone && _phone is { IsConnected: true } phone && PhoneInstrument.CannotMeasureReason(phone.Capabilities) is null ? phone : null;
-
-    /// <summary>The webcam to measure with, unless a phone is chosen.</summary>
-    private WebcamDevice? MeasuringWebcam => UsePhone ? null : SelectedCamera;
-
-    /// <summary>The chosen kind of camera is there: the webcam found, or the phone connected and able to measure.</summary>
-    private bool HasCamera => UsePhone ? MeasuringPhone is not null : SelectedCamera is not null;
+    private readonly CancellationTokenSource _phoneLifetime = new();
+    private readonly DispatcherTimer _qrTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private bool UsePhone => !Simulated;
+    private PhoneClient? MeasuringPhone => UsePhone && _phone is { IsConnected: true, Capabilities.Camera.Front: false } phone &&
+        PhoneInstrument.CannotMeasureReason(phone.Capabilities) == null ? phone : null;
+    private bool ContactMode => MeasuringPhone != null;
 
     private void RestoreCameraChoice()
     {
-        var choice = CameraChoiceStore.Load();
-        _lastPhoneAddress = choice.PhoneAddress;
-        PhoneList.Text = _lastPhoneAddress ?? string.Empty;
-        (choice.Phone ? UsePhoneRadio : UseWebcamRadio).IsChecked = true;
+        _qrTimer.Tick += (_, _) =>
+        {
+            if (_invite is not { Valid: false }) return;
+            ClearInvite();
+            _phoneNote = Local("Refresh the expired QR code.", "二维码已过期，点击刷新后重新扫码。");
+            ShowPhoneState();
+        };
     }
 
-    private void SaveCameraChoice(Uri? phoneAddress = null, string? phoneName = null)
+    private void RenewInvite()
     {
-        if (phoneAddress is not null)
-        {
-            _lastPhoneAddress = phoneAddress.Authority;
-        }
-
-        var last = CameraChoiceStore.Load();
-        CameraChoiceStore.Save(new CameraChoice(UsePhoneRadio.IsChecked == true, _lastPhoneAddress, phoneName ?? last.PhoneName));
+        _invite = DesktopInvite.Create();
+        _phoneNote = null;
+        PhoneList.Text = "";
+        const int size = 384;
+        var matrix = new ZXing.QrCode.QRCodeWriter().encode(_invite.Payload, ZXing.BarcodeFormat.QR_CODE, size, size);
+        byte[] data = new byte[size * size];
+        for (int i = 0; i < data.Length; i++) data[i] = matrix[i % size, i / size] ? (byte)0 : (byte)255;
+        DesktopQr.Source = BitmapSource.Create(size, size, 96, 96, PixelFormats.Gray8, null, data, size);
+        _qrTimer.Start();
     }
 
-    private async void CameraKind_Checked(object sender, RoutedEventArgs e)
+    private void ClearInvite()
     {
-        if (!IsLoaded)
-        {
-            return;
-        }
-
-        SaveCameraChoice();
-
-        // Another kind of camera: it must be placed, and ticked, again.
-        CameraReadyCheck.IsChecked = false;
-        ShowCameraKind();
-        if (_step == CameraIndex)
-        {
-            await StopPreviewAsync();
-            StartPreview();
-        }
+        _qrTimer.Stop();
+        _invite = null;
+        DesktopQr.Source = null;
     }
 
-    /// <summary>Shows the webcam's or the phone's controls and placing steps, and looks for phones while one is to be
-    /// connected.</summary>
     private void ShowCameraKind()
     {
-        var phone = UsePhone;
-        CameraKindPanel.Visibility = Simulated ? Visibility.Collapsed : Visibility.Visible;
-        CameraList.Visibility = !Simulated && !phone && _cameras.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        PhonePanel.Visibility = phone ? Visibility.Visible : Visibility.Collapsed;
-        PhoneHowTo.Visibility = phone ? Visibility.Visible : Visibility.Collapsed;
-        WebcamHowTo.Visibility = phone ? Visibility.Collapsed : Visibility.Visible;
-        if (phone && _step == CameraIndex && _phone is null)
+        PhonePanel.Visibility = UsePhone ? Visibility.Visible : Visibility.Collapsed;
+        if (UsePhone && _step == CameraIndex && _phone == null)
         {
-            StartFindingPhones();
+            if (_invite == null) RenewInvite();
+            if (_phoneFinder == null)
+            {
+                var finder = _phoneFinder = new PhoneFinder();
+                finder.Changed += (_, _) => Dispatcher.BeginInvoke(() =>
+                {
+                    if (_phoneFinder != finder || _invite is not { Valid: true } ticket || _connectingPhone || _phone != null) return;
+                    var endpoints = finder.Phones.Where(p => p.Name == ticket.Service).SelectMany(p => p.Endpoints).Distinct().ToArray();
+                    if (endpoints.Length > 0) _ = PairPhoneAsync(endpoints);
+                });
+                try { finder.Start(); }
+                catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException)
+                {
+                    ManualPhone.IsExpanded = true;
+                    _phoneNote = Local("Enter the phone address after scanning.", "扫码后请输入手机显示的地址。");
+                }
+            }
         }
-        else
-        {
-            StopFindingPhones();
-        }
-
+        else StopFindingPhones();
         ShowPhoneState();
         UpdateNavigation();
-    }
-
-    private void StartFindingPhones()
-    {
-        if (_phoneFinder is not null)
-        {
-            return;
-        }
-
-        var finder = new PhoneFinder();
-        finder.Changed += (_, _) => Dispatcher.BeginInvoke(() =>
-        {
-            if (ReferenceEquals(_phoneFinder, finder))
-            {
-                ListPhones(finder.Phones);
-            }
-        });
-        _phoneFinder = finder;
-        try
-        {
-            finder.Start();
-        }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            _phoneNote = "This PC cannot look for phones on the network (" + ex.Message + "): type the address the phone shows.";
-        }
-
-        ShowPhoneState();
     }
 
     private void StopFindingPhones()
     {
-        _phoneFinder?.Dispose();
+        ClearInvite();
+        var old = _phoneFinder;
         _phoneFinder = null;
-    }
-
-    /// <summary>Lists the phones found; the one chosen stays chosen, an address being typed is left alone, and the
-    /// first phone is chosen when nothing is.</summary>
-    private void ListPhones(IReadOnlyList<FoundPhone> phones)
-    {
-        var chosen = PhoneList.SelectedIndex >= 0 && PhoneList.SelectedIndex < _foundPhones.Count ? _foundPhones[PhoneList.SelectedIndex].Id : null;
-
-        // An address the user typed stays; last time's address gives way to a phone found.
-        var typed = PhoneList.SelectedIndex < 0 && PhoneList.Text != _lastPhoneAddress ? PhoneList.Text : null;
-        _foundPhones = phones;
-        PhoneList.ItemsSource = phones.Select(PhoneLabel).ToArray();
-        var index = chosen is null ? -1 : phones.ToList().FindIndex(p => p.Id == chosen);
-        if (index >= 0)
-        {
-            PhoneList.SelectedIndex = index;
-        }
-        else if (!string.IsNullOrWhiteSpace(typed))
-        {
-            PhoneList.SelectedIndex = -1;
-            PhoneList.Text = typed;
-        }
-        else if (phones.Count > 0)
-        {
-            PhoneList.SelectedIndex = 0;
-        }
-
-        ShowPhoneState();
-    }
-
-    private static string PhoneLabel(FoundPhone phone)
-    {
-        var address = phone.Addresses.FirstOrDefault(a => IPAddress.TryParse(a, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
-            ?? phone.Addresses.FirstOrDefault();
-        return address is null ? phone.Name : $"{phone.Name}  ·  {address}";
-    }
-
-    /// <summary>Where to reach the phone chosen or typed: a found phone's addresses (IPv4 first), or the address typed.</summary>
-    private List<Uri> PhoneEndpoints()
-    {
-        var index = PhoneList.SelectedIndex;
-        if (index >= 0 && index < _foundPhones.Count && PhoneList.Text == PhoneLabel(_foundPhones[index]))
-        {
-            return [.. _foundPhones[index].Endpoints];
-        }
-
-        return PhoneAddress.Parse(PhoneList.Text) is { } typed ? [typed] : [];
-    }
-
-    private void PhoneCodeBox_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter)
-        {
-            e.Handled = true;
-            PhoneConnect_Click(sender, e);
-        }
+        old?.Dispose();
     }
 
     private async void PhoneConnect_Click(object sender, RoutedEventArgs e)
     {
-        if (_connectingPhone || _phone is not null)
+        if (PhoneAddress.Parse(PhoneList.Text) is { } endpoint) await PairPhoneAsync([endpoint]);
+        else
         {
-            return;
-        }
-
-        var code = Pairing.Normalize(PhoneCodeBox.Text);
-        if (code.Length != 6)
-        {
-            _phoneNote = "Type the 6-digit code SoftCal Camera shows on the phone.";
+            _phoneNote = Local("Enter the phone address and port.", "请输入手机显示的 IP 和端口。");
             ShowPhoneState();
-            PhoneCodeBox.Focus();
-            return;
         }
+    }
 
-        var endpoints = PhoneEndpoints();
-        if (endpoints.Count == 0)
-        {
-            _phoneNote = "Choose the phone, or type the address it shows.";
-            ShowPhoneState();
-            PhoneList.Focus();
-            return;
-        }
-
+    private async Task PairPhoneAsync(Uri[] endpoints)
+    {
+        if (_phone != null || _connectingPhone || _invite is not { Valid: true } ticket) return;
         _connectingPhone = true;
         _phoneNote = null;
-        PhoneConnectButton.IsEnabled = false;
         ShowPhoneState();
-        string? failure = null;
         try
         {
             foreach (var endpoint in endpoints)
             {
+                if (_invite != ticket || !ticket.Valid) return;
                 try
                 {
-                    var client = await PhoneClient.ConnectAsync(endpoint, code, Environment.MachineName, null, CancellationToken.None);
-                    SaveCameraChoice(endpoint, PhoneInstrument.Name(client.Phone));
-                    OnPhoneConnected(client);
+                    var client = await PhoneClient.ConnectAsync(endpoint, ticket.Secret, Environment.MachineName, null, _phoneLifetime.Token);
+                    if (_invite != ticket || !ticket.Valid || _step != CameraIndex || !UsePhone || _phoneLifetime.IsCancellationRequested ||
+                        client.Capabilities.Camera is not { Front: false })
+                    {
+                        await client.DisposeAsync();
+                        _phoneNote = Local("Refresh and scan again with the rear camera.", "请刷新二维码并用后置主摄重新扫码。");
+                        return;
+                    }
+                    client.Disconnected += (_, _) => Dispatcher.BeginInvoke(() => Lost(client));
+                    _phone = client;
+                    StopFindingPhones();
+                    if (!client.IsConnected) Lost(client);
+                    else
+                    {
+                        System.Media.SystemSounds.Asterisk.Play();
+                    }
                     return;
                 }
-                catch (PhoneLinkException ex)
-                {
-                    failure = ex.Message;
-
-                    // A phone that answered (a wrong code, another PC on it) answers the same at its other addresses.
-                    if (ex.InnerException is null)
-                    {
-                        break;
-                    }
-                }
+                catch (PhoneLinkException) { _phoneNote = Local("Check Wi-Fi and scan again.", "请检查局域网连接，刷新后重新扫码。"); }
             }
-
-            _phoneNote = failure ?? "The phone did not answer.";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.IO.IOException or System.Net.WebSockets.WebSocketException)
+        {
+            _phoneNote = Local("Pairing failed. Refresh the QR code.", "配对失败，请刷新二维码。");
         }
         finally
         {
             _connectingPhone = false;
-            PhoneConnectButton.IsEnabled = true;
-            ShowPhoneState();
+            if (!_phoneLifetime.IsCancellationRequested) { ShowPhoneState(); UpdateNavigation(); }
         }
     }
 
-    private async void OnPhoneConnected(PhoneClient client)
+    private void Lost(PhoneClient client)
     {
-        client.Disconnected += (_, reason) => Dispatcher.BeginInvoke(() => OnPhoneLost(client, reason));
-        _phone = client;
-        _phoneNote = null;
-        PhoneCodeBox.Clear();
-        StopFindingPhones();
-        CameraReadyCheck.IsChecked = false;
-        if (!client.IsConnected)
-        {
-            OnPhoneLost(client, "The phone closed the link.");
-            return;
-        }
-
-        ShowPhoneState();
-        UpdateNavigation();
-        if (_step == CameraIndex)
-        {
-            await StopPreviewAsync();
-            StartPreview();
-        }
-    }
-
-    /// <summary>The link dropped (the phone app closed, the phone left the network…): the camera must be connected and
-    /// placed again.</summary>
-    private void OnPhoneLost(PhoneClient client, string reason)
-    {
-        if (!ReferenceEquals(_phone, client))
-        {
-            return;
-        }
-
+        if (_phone != client) return;
         _phone = null;
-        _phoneNote = "The phone disconnected: " + reason;
-        CameraReadyCheck.IsChecked = false;
         _ = client.DisposeAsync();
-        if (_step == CameraIndex)
-        {
-            ShowCameraKind();
-        }
-
-        UpdateNavigation();
+        if (_step == CameraIndex) ShowCameraKind();
+        else UpdateNavigation();
     }
 
     private async void PhoneDisconnect_Click(object sender, RoutedEventArgs e)
     {
-        if (_phone is not { } phone || Busy)
-        {
-            return;
-        }
-
+        if (_phone is not { } phone || Busy) return;
         _phone = null;
-        _phoneNote = "Disconnected.";
-        CameraReadyCheck.IsChecked = false;
-        await StopPreviewAsync();
         await phone.DisposeAsync();
         ShowCameraKind();
-        StartPreview();
     }
 
     private void ShowPhoneState()
@@ -322,59 +168,30 @@ public partial class MainWindow
         PhonePairing.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
         PhoneDisconnectButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         PhoneDisconnectButton.IsEnabled = !Busy;
-        Brush color;
-        string text;
-        if (_phone is { IsConnected: true } phone)
-        {
-            PhoneTubeRun.Text = Tr(string.Create(
-                CultureInfo.InvariantCulture,
-                $"Tape a black paper tube (about {MeasurementSession.PhoneTubeCentimetres(phone.Capabilities):0} cm) around the phone's main camera."));
-            var cannot = PhoneInstrument.CannotMeasureReason(phone.Capabilities);
-            text = cannot is null
-                ? $"Connected to {PhoneInstrument.Name(phone.Phone)}."
-                : $"Connected to {PhoneInstrument.Name(phone.Phone)}, but it cannot measure: {cannot}";
-            color = (Brush)FindResource(cannot is null ? "GoodBrush" : "WarnBrush");
-        }
-        else if (_connectingPhone)
-        {
-            text = "Connecting…";
-            color = (Brush)FindResource("TextDimBrush");
-        }
-        else if (_phoneNote is { } note)
-        {
-            text = note;
-            color = (Brush)FindResource("WarnBrush");
-        }
-        else
-        {
-            text = _foundPhones.Count == 0
-                ? "Open SoftCal Camera on the phone (same Wi-Fi): it appears here, or type its address."
-                : "Type the code the phone shows, then Connect.";
-            color = (Brush)FindResource("TextDimBrush");
-        }
-
-        PhoneStatus.Text = Tr(text);
-        PhoneStatus.Foreground = color;
+        ScanButton.IsEnabled = !_connectingPhone;
+        PhoneConnectButton.IsEnabled = !_connectingPhone && _invite is { Valid: true };
+        ContactDiagram.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+        DesktopQr.Visibility = !connected && UsePhone ? Visibility.Visible : Visibility.Collapsed;
+        ContactHint.Visibility = UsePhone ? Visibility.Visible : Visibility.Collapsed;
+        ContactHint.Text = Local("Stand the phone upright. Align its rear camera with the dot without pressing.",
+            "待圆心出现，将手机竖放在屏幕中间，后置主摄对准圆心。轻靠放稳，避免按压。");
+        PreviewStatus.Text = Simulated ? Tr("Demo mode: there is no camera to show.") : connected ?
+            Local("Rear camera connected. Preview on phone.", "后置主摄已连接，取景画面在手机上。") :
+            Local("Scan with SoftCal Camera within 3 minutes.", "用 SoftCal Camera 扫码，有效期 3 分钟。");
+        PhoneStatus.Foreground = (Brush)FindResource(ContactMode ? "GoodBrush" : "TextDimBrush");
+        PhoneStatus.Text = _phone is { IsConnected: true } p ?
+            PhoneInstrument.Name(p.Phone) + "\n" + (PhoneInstrument.CannotMeasureReason(p.Capabilities) ?? p.Capabilities.Camera?.Mode)
+            : _connectingPhone ? Local("Connecting…", "正在连接…") : _phoneNote ??
+            Local("Waiting for your phone on this Wi-Fi.", "等待扫码。若未自动连接，请输入扫码后手机显示的地址。");
     }
 
-    /// <summary>SoftCal is closing: the phone is told (it puts its camera back in automatic and shows a new code).</summary>
     private void ClosePhone()
     {
+        _phoneLifetime.Cancel();
         StopFindingPhones();
-        if (_phone is not { } phone)
-        {
-            return;
-        }
-
+        if (_phone is not { } phone) return;
         _phone = null;
-        try
-        {
-            // Every await inside runs off this thread: waiting here cannot block it.
-            phone.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(1));
-        }
-        catch (AggregateException)
-        {
-            // The phone notices the link dropping within seconds anyway.
-        }
+        try { phone.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(1)); }
+        catch (AggregateException) { }
     }
 }

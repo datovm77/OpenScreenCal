@@ -8,10 +8,9 @@ out/
 Backup/
 Screenshots/
 
-# App packages, wherever they are (build.bat and build-ios.sh put them in dist)
+# App packages, wherever they are (build.bat put them in dist)
 *.apk
 *.aab
-*.ipa
 
 # Signing keys and certificates: they live outside the repository, never in it
 *.keystore
@@ -52,3 +51,11 @@ debug.log
 
 # On this PC only, never on GitHub: the release guides and tool, the press kit
 /local/
+/private/
+/reports/
+.env
+.env.*
+*.password
+*.pem
+*.key
+*.log

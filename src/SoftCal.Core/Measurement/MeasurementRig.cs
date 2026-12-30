@@ -145,7 +145,10 @@ public sealed class MeasurementRig : IAsyncDisposable
 
     public RoiSpec Roi { get; }
 
+    public bool Contact { get; init; }
+
     /// <summary>Display-to-frame-timestamp delay. Conservative until the optical sync measures it.</summary>
+
     public double LatencySeconds { get; set; } = 0.25;
 
     /// <summary>The current exposure, after the last <see cref="SetExposureAsync"/>.</summary>
@@ -285,6 +288,9 @@ public sealed class MeasurementRig : IAsyncDisposable
         var settledAt = Math.Max(shown.PresentTimeSeconds, notBefore) + LatencySeconds + ExposureSeconds + policy.SettleMarginSeconds;
         var epoch = Exposure?.Epoch;
         var needed = policy.FramesFor(ExposureSeconds);
+        if (Contact) needed = Math.Max(6, needed);
+        var initial = needed;
+        var settleRetries = 0;
         var accepted = new List<FrameStats>(needed);
         var rejected = 0;
         double? start = null;
@@ -324,6 +330,31 @@ public sealed class MeasurementRig : IAsyncDisposable
 
             maxClipped = Math.Max(maxClipped, clipped);
             accepted.Add(frame);
+            if (Contact && accepted.Count == needed)
+            {
+                var filtered = ContactQuality.Filter(accepted);
+                var enough = filtered.Count >= Math.Max(5, needed * .8);
+                if (enough)
+                {
+                    var estimate = Summarize(shown, filtered, rejected + needed - filtered.Count, maxClipped);
+                    var signal = Math.Max(1, estimate.Mean.Max);
+                    var unstable = estimate.FrameStdDev.Max > Math.Max(.35, signal * .018)
+                        || (signal > 35 && filtered.Count(f => BandSpread(f) > .20) > filtered.Count / 3);
+                    if (!unstable && (needed > initial || estimate.StdError.Max < Math.Max(.08, signal * .002)))
+                        return estimate;
+                }
+                if (needed >= 2 * initial)
+                {
+                    // Discard the entire unsettled burst. No unstable sample can enter a later reading.
+                    if (settleRetries++ >= 2 || frame.TimestampSeconds - settledAt >= 3)
+                        throw new MeasurementException($"Unstable frames or flicker. Hold still, check PWM and retry. ({Describe(shown.Patch)}, {ExposureSeconds * 1000:F2} ms)");
+                    rejected += accepted.Count;
+                    accepted.Clear();
+                    maxClipped = 0;
+                    continue;
+                }
+                needed = 2 * initial;
+            }
         }
 
         return Summarize(shown, accepted, rejected, maxClipped);
@@ -365,7 +396,9 @@ public sealed class MeasurementRig : IAsyncDisposable
             throw new MeasurementException("The instrument reports no exposure steps.");
         }
 
-        var index = Exposure is null ? steps.Count / 2 : Nearest(steps, Exposure.NominalSeconds);
+        var index = Exposure is null
+            ? Contact ? Nearest(steps, 1.0 / 60) : steps.Count / 2
+            : Nearest(steps, Exposure.NominalSeconds);
         var quick = ReadPolicy.Default with { Frames = 4, MaxClippedFraction = 1.0 };
         await SetExposureAsync(steps[index], cancellationToken).ConfigureAwait(false);
         var shown = await ShowAsync(patch, cancellationToken).ConfigureAwait(false);

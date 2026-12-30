@@ -27,7 +27,10 @@ public static class PhoneLink
 [JsonDerivedType(typeof(HelloMessage), "hello")]
 [JsonDerivedType(typeof(AuthMessage), "auth")]
 [JsonDerivedType(typeof(PingMessage), "ping")]
+[JsonDerivedType(typeof(SelectLensMessage), "selectLens")]
+[JsonDerivedType(typeof(LensSelectedMessage), "lensSelected")]
 [JsonDerivedType(typeof(PrepareMessage), "prepare")]
+[JsonDerivedType(typeof(GlowMessage), "glow")]
 [JsonDerivedType(typeof(ExposureMessage), "exposure")]
 [JsonDerivedType(typeof(StartStreamMessage), "startStream")]
 [JsonDerivedType(typeof(StopStreamMessage), "stopStream")]
@@ -60,9 +63,13 @@ public sealed record AuthMessage(string Mac) : LinkMessage;
 public sealed record PingMessage(long Id, double PcTime) : LinkMessage;
 
 /// <summary>Locks the camera for measuring: exposure, white balance, focus and processing manual or off.</summary>
+public sealed record SelectLensMessage(long Id, bool Front) : LinkMessage;
+public sealed record LensSelectedMessage(long Id, PhoneCapabilities Capabilities) : LinkMessage;
+
 public sealed record PrepareMessage(long Id, LockSettings Lock) : LinkMessage;
 
 /// <summary>Sets the exposure time (seconds); frames taken with it carry the epoch the reply gives.</summary>
+public sealed record GlowMessage(long Id, bool On) : LinkMessage;
 public sealed record ExposureMessage(long Id, double Seconds) : LinkMessage;
 
 /// <summary>Starts sending one <see cref="FrameMessage"/> per camera frame for a region (replacing a stream running).</summary>
@@ -120,7 +127,20 @@ public sealed record FrameMessage(
     ChannelSummary Green,
     ChannelSummary Blue,
     int Pixels,
-    IReadOnlyList<double>? Bands) : LinkMessage;
+    IReadOnlyList<double>? Bands,
+    long? StreamId = null,
+    SurveyFrame? Survey = null) : LinkMessage
+{
+    public bool ValidFor(long stream, long previous, double lastTime)
+    {
+        static bool Valid(ChannelSummary c) => double.IsFinite(c.Mean) && double.IsFinite(c.StdDev)
+            && c.StdDev >= 0 && c.Clipped is >= 0 and <= 1;
+        return (Survey is null || Survey.Valid()) && (StreamId is null || StreamId == stream) && Seq > previous && double.IsFinite(Time) && Time > lastTime
+            && Pixels > 0 && Epoch >= 0 && Valid(Red) && Valid(Green) && Valid(Blue)
+            && (Bands is null || (Bands.Count <= 1024 && Bands.All(double.IsFinite)))
+            && (Exposure is null || (Exposure > 0 && double.IsFinite(Exposure.Value)));
+    }
+}
 
 /// <summary>A picture's header; its pixels (luma, row by row, upright; 8 bits, or 16 little-endian as the mean × 256)
 /// follow in the next binary message.</summary>
@@ -157,7 +177,8 @@ public sealed record PhoneCapabilities(
     double? RowTime,
     IReadOnlyList<string> WhiteBalancePresets,
     double? MinimumFocusDiopters,
-    bool Raw = false);
+    bool Raw = false,
+    CameraProfile? Camera = null);
 
 /// <summary>How to lock the camera: the white balance as a color temperature (the phone uses the preset nearest to
 /// it), and the focus in diopters (null: the farthest the lens goes, which blurs a screen a few centimetres away).</summary>
@@ -167,7 +188,7 @@ public sealed record LockSettings(int WhiteBalanceKelvin, double? FocusDiopters)
 public sealed record ControlState(string Control, string Outcome, double? Requested = null, double? Actual = null, string? Note = null);
 
 /// <summary>A region of the frame in normalized coordinates (0–1), and how many horizontal bands to report.</summary>
-public sealed record RegionSpec(double CenterX, double CenterY, double Width, double Height, int RowBands);
+public sealed record RegionSpec(double CenterX, double CenterY, double Width, double Height, int RowBands, bool Survey = false);
 
 /// <summary>One channel over a region: mean, standard deviation, and the fraction of clipped pixels.</summary>
 public readonly record struct ChannelSummary(double Mean, double StdDev, double Clipped);

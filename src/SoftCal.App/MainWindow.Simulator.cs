@@ -41,7 +41,6 @@ public partial class MainWindow
         }
 
         ShowSimulatorState();
-        CloseAim();
         ResetLaterSteps();
         RefreshPreflight();
         ListReferences();
@@ -77,8 +76,7 @@ public partial class MainWindow
         ReadDdcButton.Visibility = hidden;
         TestDdcButton.Visibility = hidden;
         PanelLookupButton.Visibility = hidden;
-        CameraReadyCheck.Visibility = hidden;
-        Title = Simulated ? TrFormat("{0} - demo mode", "Soft Color Calibrator") : "Soft Color Calibrator";
+        Title = Simulated ? TrFormat("{0} - demo mode", "Soft Color Calibrator V1.0") : "Soft Color Calibrator V1.0";
         DdcStatus.Text = Simulated ? Tr(SimulatorValues) : string.Empty;
         if (Simulated)
         {

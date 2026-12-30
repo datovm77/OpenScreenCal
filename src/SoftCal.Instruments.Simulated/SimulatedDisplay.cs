@@ -118,6 +118,7 @@ public sealed class SimulatedDisplay
         ArgumentNullException.ThrowIfNull(patch);
         return patch switch
         {
+            RgbCellPatch cell => cell.Cell.Aggregate(Vec3.Zero, (sum,p) => sum + Emit(p)) / 16,
             SolidPatch solid => Emit(solid.Color),
             HalftonePatch halftone => EmitHalftone(halftone),
 

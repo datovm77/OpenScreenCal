@@ -39,7 +39,7 @@ public sealed class PhoneInstrument : IMeasurementInstrument, ILumaImageSource, 
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _ownsClient = ownsClient;
         var phone = client.Capabilities;
-        var steps = Steps(phone.MinExposure, phone.MaxExposure);
+        var steps = phone.Camera?.FixedExposure == true ? Array.Empty<double>() : Steps(phone.MinExposure, phone.MaxExposure);
         Capabilities = new InstrumentCapabilities
         {
             ExposureModel = ExposureModel.DiscreteSteps,
@@ -84,6 +84,7 @@ public sealed class PhoneInstrument : IMeasurementInstrument, ILumaImageSource, 
         get
         {
             var nearest = _client.Capabilities.MinimumFocusDiopters is > 0 and var d ? d : 10;
+            if (_client.Capabilities.MinimumFocusDiopters is 0) return [];
             return [.. FocusSteps.Where(f => f < nearest - 0.25).Append(nearest)];
         }
     }
@@ -114,6 +115,8 @@ public sealed class PhoneInstrument : IMeasurementInstrument, ILumaImageSource, 
     public static string? CannotMeasureReason(PhoneCapabilities capabilities)
     {
         ArgumentNullException.ThrowIfNull(capabilities);
+        if (capabilities.Camera is { Usable: false }) return "Camera locks unavailable. Switch lens on the phone.";
+        if (capabilities.Camera is { Front: true, FixedExposure: true }) return null;
         if (!capabilities.ManualSensor)
         {
             return "This phone's camera does not let apps set its exposure (manual exposure), so it cannot measure. A webcam, or another phone, can.";
@@ -122,6 +125,17 @@ public sealed class PhoneInstrument : IMeasurementInstrument, ILumaImageSource, 
         return Steps(capabilities.MinExposure, capabilities.MaxExposure).Count < 3
             ? "This phone's camera offers too narrow a range of exposures to measure with."
             : null;
+    }
+
+    public void AlignExposureSteps(double hz)
+    {
+        if (!double.IsFinite(hz) || hz < 24 || hz > 500 || !_client.Capabilities.ManualSensor) return;
+        var max = Capabilities.MaxExposureSeconds;
+        var min = Capabilities.MinExposureSeconds;
+        var steps = Capabilities.ExposureSteps.Select(x => x * hz < .75 ? x : Math.Round(x * hz) / hz)
+            .Concat(Enumerable.Range(0, 6).Select(i => (1 << i) / hz))
+            .Where(x => x >= min && x <= max).Distinct().Order().ToArray();
+        if (steps.Length >= 3) Capabilities = Capabilities with { ExposureSteps = steps };
     }
 
     public async Task<LockReport> PrepareAsync(LockRequest request, CancellationToken cancellationToken)
@@ -135,6 +149,14 @@ public sealed class PhoneInstrument : IMeasurementInstrument, ILumaImageSource, 
         // The focus is the phone's own choice: the farthest its lens goes, which blurs a screen a few centimetres away.
         var controls = await Call(() => _client.PrepareAsync(new LockSettings(request.WhiteBalanceKelvin, null), cancellationToken)).ConfigureAwait(false);
         Capabilities = Capabilities with { OutputIsLinear = _client.Capabilities.Raw };
+        if (_client.Capabilities.Camera is { Front: true, FixedExposure: true })
+        {
+            var held = controls.FirstOrDefault(c => c.Control == "Exposure");
+            if (held is not { Outcome: "Locked", Actual: > 0 and <= 0.5 })
+                throw new MeasurementException("AE lock was not verified. Switch camera.");
+            var actual = held.Actual.Value;
+            Capabilities = Capabilities with { MinExposureSeconds = actual, MaxExposureSeconds = actual, ExposureSteps = [actual] };
+        }
         _prepared = true;
         return new LockReport([.. controls.Select(ToResult)]);
     }
@@ -294,7 +316,7 @@ public sealed class PhoneInstrument : IMeasurementInstrument, ILumaImageSource, 
     private void OnFaulted(object? sender, FaultMessage fault)
     {
         var kind = Enum.TryParse<InstrumentFaultKind>(fault.Kind, ignoreCase: true, out var k) ? k : InstrumentFaultKind.Other;
-        if (kind == InstrumentFaultKind.Disconnected)
+        if (kind is InstrumentFaultKind.Disconnected or InstrumentFaultKind.ControlChangedExternally)
         {
             // The phone lost its camera: a stream waiting for frames stops now, not after the stall timeout.
             Lose("The phone's camera stopped: " + fault.Message);

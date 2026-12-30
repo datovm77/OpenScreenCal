@@ -37,7 +37,8 @@ internal sealed record InstalledCalibration(
     string? TrialStamp = null,
     bool PerUserWasOn = false,
     bool UsesSoftCalLoader = false,
-    bool Hardware = false)
+    bool Hardware = false,
+    GammaRamp? PreviousRamp = null)
 {
     /// <summary>Records written before profiles named the picture mode instead: read as the profile, never written.</summary>
     [JsonPropertyName("pictureMode")]
@@ -269,10 +270,17 @@ internal static class CalibrationInstaller
                 }
             }
 
+            var device = new GdiGammaRampDevice(monitor.DeviceName);
+            var original = record.PreviousRamp ?? GammaRamp.Identity();
+            if (!device.Write(original) || !device.Read().SameAs(original))
+                throw new InvalidOperationException("GPU restore could not be verified. The backup was retained.");
+            if (record.Hardware &&
+                (!string.Equals(DisplayProfileAssociation.GetDefault(display),record.PreviousDefault,StringComparison.OrdinalIgnoreCase) ||
+                 PerUserProfiles.DeviceKey(monitor) is not {} restoredKey || PerUserProfiles.IsOn(restoredKey)!=record.PerUserWasOn ||
+                 ColorProfileStore.IsInstalled(record.ProfileFile)))
+                throw new InvalidOperationException("The original profile could not be confirmed. The recovery record was retained.");
             File.Delete(RecordPath(record.DisplayKey));
-            log.Add(new GdiGammaRampDevice(monitor.DeviceName).Write(GammaRamp.Identity())
-                ? "Set the graphics card's curves back to linear."
-                : "The graphics driver refused the linear curves; sign out and in to reset them.");
+            log.Add("Restored and verified the saved GPU curves.");
 
             if (restoreLoader && NeedsWindowsLoaderBack(record))
             {
@@ -511,6 +519,17 @@ internal static class CalibrationInstaller
             return null;
         }
 
+        var earlier = Current(displayKey);
+        var priorRamp = earlier?.PreviousRamp;
+        if (earlier is null)
+        {
+            try { priorRamp = new GdiGammaRampDevice(monitor.DeviceName).Read(); }
+            catch (Exception ex) when (Refused(ex))
+            {
+                log.Add("Cannot back up the GPU ramp. Installation stopped. " + ex.Message);
+                return null;
+            }
+        }
         var path = Path.Combine(ProfilesFolder, fileName);
         try
         {
@@ -524,7 +543,6 @@ internal static class CalibrationInstaller
         }
 
         // A recalibration replaces SoftCal's previous profile but keeps what was there before SoftCal.
-        var earlier = Current(displayKey);
         var previousDefault = earlier is not null ? earlier.PreviousDefault : DisplayProfileAssociation.GetDefault(display);
 
         // The switch first: turning it on replaces the user's list for the display with a copy of the system's (seen on
@@ -544,20 +562,23 @@ internal static class CalibrationInstaller
         {
             DisplayProfileAssociation.Add(display, fileName, setAsDefault: true);
             var now = DisplayProfileAssociation.GetDefault(display);
-            log.Add(string.Equals(now, fileName, StringComparison.OrdinalIgnoreCase)
-                ? $"Made it the default profile of {monitor.FriendlyName ?? monitor.DeviceName} for your user."
-                : $"Associated it, but Windows reports '{now ?? "none"}' as the default.");
+            if (!string.Equals(now, fileName, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Windows did not confirm the new default profile.");
+            log.Add($"Made it the default profile of {monitor.FriendlyName ?? monitor.DeviceName} for your user.");
         }
         catch (Exception ex) when (Refused(ex))
         {
             log.Add($"Windows would not associate the profile with the display: {ex.Message}");
-            if (ColorProfileStore.Uninstall(fileName))
+            if (earlier is null || !fileName.Equals(earlier.ProfileFile, StringComparison.OrdinalIgnoreCase))
+                TryRemove(display, fileName, log, "unconfirmed profile");
+            if ((earlier?.ProfileFile ?? previousDefault) is { } original)
             {
-                log.Add($"Removed {fileName} from Windows' color profiles again.");
+                try { DisplayProfileAssociation.SetDefault(display, original); }
+                catch (Exception failed) when (Refused(failed)) { log.Add("Default restoration failed. " + failed.Message); }
             }
 
             // No record is written, so nothing could undo the switch later: put it back now.
-            if (!perUserWas && PerUserProfiles.DeviceKey(monitor) is { } key && PerUserProfiles.IsOn(key) == true)
+            if (earlier is null && !perUserWas && PerUserProfiles.DeviceKey(monitor) is { } key && PerUserProfiles.IsOn(key) == true)
             {
                 try
                 {
@@ -586,7 +607,7 @@ internal static class CalibrationInstaller
         var taskWas = earlier?.LoaderTaskWasEnabled ?? CalibrationLoader.IsTaskEnabled() ?? false;
 
         // Recorded as soon as Windows uses the profile: whatever fails after this, Remove can undo it.
-        var record = new InstalledCalibration(displayKey, profileName, fileName, monitor.DeviceName, previousDefault, switchWas, taskWas, DateTimeOffset.Now, target, trialStamp, perUserWas, UsesSoftCalLoader: true, Hardware: hardware);
+        var record = new InstalledCalibration(displayKey, profileName, fileName, monitor.DeviceName, previousDefault, switchWas, taskWas, DateTimeOffset.Now, target, trialStamp, perUserWas, UsesSoftCalLoader: true, Hardware: hardware, PreviousRamp: priorRamp);
         Save(record);
 
         if (earlier is { UsesSoftCalLoader: false } && NeedsWindowsLoaderBack(earlier))

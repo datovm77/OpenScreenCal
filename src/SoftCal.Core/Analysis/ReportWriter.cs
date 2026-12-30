@@ -65,7 +65,7 @@ public static class ReportWriter
         Row(html, "Average gamma", F($"{report.Tone.AverageGamma:0.00}"), report.Tone.Confidence);
         Row(html, "Log-log slope (shadow-weighted)", F($"{report.Tone.LogLogSlope:0.00}"), report.Tone.Confidence);
         Row(html, "Deepest level measured", F($"code {report.Tone.DeepestMeasuredCode:0}"), report.Tone.Confidence);
-        Row(html, "Channel gammas, each color alone (R, G, B)", F($"{report.Channels.ChannelGammas.X:0.00}, {report.Channels.ChannelGammas.Y:0.00}, {report.Channels.ChannelGammas.Z:0.00}"), Confidence.High);
+        Row(html, "Channel gammas, each color alone (R, G, B)", F($"{report.Channels.ChannelGammas.X:0.00}, {report.Channels.ChannelGammas.Y:0.00}, {report.Channels.ChannelGammas.Z:0.00}"), report.Channels.Confidence);
         var midNoise = report.Channels.GrayLevels is { Count: > 0 } measured ? $" (± {Percent(measured[0].Uncertainty)})" : string.Empty;
         Row(html, "Mid-gray balance", Balance(report.Channels.MidGrayBalance, report.Channels.MidGrayTint, report.Channels.Confidence != Confidence.Low) + midNoise, report.Channels.Confidence);
         Row(html, "Black crush", report.Steps.BlackCrushUpToCode is { } c ? F($"codes 0–{c} identical") : "none", report.Steps.Confidence);
@@ -91,10 +91,10 @@ public static class ReportWriter
                 html.Append(F($"<tr><td>code {level.Code:0}</td><td>{level.Fraction:P1}</td><td>{E(Balance(level.Balance, level.Tint, level.Uncertainty <= 0.03))}</td><td class=\"conf\">± {Percent(level.Uncertainty)}</td></tr>"));
             }
 
-            html.Append("</table><p class=\"conf\">Each channel's light at that gray relative to its own white: equal values mean the gray has white's tint. The direction of a tint is exact; its size depends a little on the camera's color matrix.</p>");
+            html.Append("</table><p class=\"conf\">Each channel's light at that gray relative to its own white: equal values mean the gray has white's tint. Both direction and size depend on the camera's spectral response and processing.</p>");
         }
 
-        html.Append(F($"<p class=\"conf\">Confidence: High = null measurement (the camera's response cancels); Low = assumes a typical camera response; EDID = the manufacturer's data, not measured. Display key {E(report.DisplayKey ?? "unknown")}.</p>"));
+        html.Append(F($"<p class=\"conf\">High denotes same-exposure matches. Medium indicates relative estimates subject to sensor and exposure uncertainty. Low includes camera model assumptions. EDID is manufacturer data. Display key {E(report.DisplayKey ?? "unknown")}.</p>"));
         html.Append("</body></html>");
         return html.ToString();
     }

@@ -8,6 +8,8 @@ namespace SoftCal.Core.Measurement;
 /// horizontal crosstalk with checkerboards), one palindrome per null, frames capped by integrated exposure.</summary>
 public sealed record QuickPlanOptions
 {
+    public Action<int, int, string>? Stage { get; init; }
+
     public HalftoneGeometry Geometry { get; init; } = HalftoneGeometry.HorizontalLines;
 
     /// <summary>The gray tree stops once a matched code falls to this (the deep shadows).</summary>
@@ -96,6 +98,8 @@ public sealed record DisplayMeasurement(
     ContentResponse? Content = null,
     bool LinearCamera = false)
 {
+    public IReadOnlyList<Reading>? ExposureSamples { get; init; }
+
     public double TotalSeconds => Phases.Sum(p => p.Seconds);
 }
 
@@ -121,17 +125,23 @@ public sealed class QuickPlan(MeasurementRig rig, QuickPlanOptions? options = nu
             watch.Restart();
         }
 
+        var total = 4 + (o.ContentCheck ? 1 : 0) + (o.PatternCheck && o.Geometry != HalftoneGeometry.Checkerboard ? 1 : 0);
+        void Stage(string name) => o.Stage?.Invoke(phases.Count + 1, total, name);
         ContentResponse? content = null;
         if (o.ContentCheck)
         {
+            Stage("Stability");
             progress?.Report("Content check: does the monitor change its brightness with what is on screen?");
             content = await ContentCheckAsync(cancellationToken).ConfigureAwait(false);
             progress?.Report(content.ChangesWithContent
                 ? string.Create(CultureInfo.InvariantCulture, $"  Yes: the same gray gives {Math.Abs(content.FirstDifference):0.0%} {(content.FirstDifference >= 0 ? "more" : "less")} light with the screen around it white than black, and drifts {content.Drift:0.0%} as it settles (dynamic contrast or similar is on).")
                 : "  No: the same gray gives the same light with the screen around it white or black.");
+            if (_rig.Contact && content.ChangesWithContent)
+                throw new MeasurementException("Brightness follows the picture. Disable dynamic contrast or adaptive processing.");
             Done("content check");
         }
 
+        Stage("Gray scale");
         progress?.Report("Tone curve: matching grays against line patterns, from white down to the shadows");
         var tree = await MidpointTree.RunAsync(
             matcher,
@@ -146,6 +156,7 @@ public sealed class QuickPlan(MeasurementRig rig, QuickPlanOptions? options = nu
             o.Geometry).ConfigureAwait(false);
         Done("tone curve");
 
+        Stage("RGB");
         progress?.Report("Gray balance: the half-light level of red, green and blue");
         var guess = tree.Count > 0 ? tree[0].Null.MatchedCode : MidpointTree.Guess(0.5);
         var channels = new List<NullResult>(3);
@@ -166,6 +177,7 @@ public sealed class QuickPlan(MeasurementRig rig, QuickPlanOptions? options = nu
         NullResult? checker = null;
         if (o.PatternCheck && o.Geometry != HalftoneGeometry.Checkerboard)
         {
+            Stage("Pattern");
             progress?.Report("Pattern check: does the panel mix a checkerboard the same way as lines?");
             checker = await matcher.MatchAsync(
                 "checkerboard 50 %",
@@ -174,14 +186,18 @@ public sealed class QuickPlan(MeasurementRig rig, QuickPlanOptions? options = nu
                 guess,
                 o.Nulls with { Channel = 3 },
                 cancellationToken).ConfigureAwait(false);
+            if (_rig.Contact && Math.Abs(checker.MatchedCode - guess) > 4)
+                throw new MeasurementException("Line and checker readings disagree. Check placement and display processing.");
             Done("pattern check");
         }
 
+        Stage("Shadows");
         progress?.Report("Shadows and highlights: are the darkest and brightest steps distinguishable?");
         var nearBlack = await StepTest.ReadAsync(_rig, o.NearBlackCodes, o.Readings, cancellationToken).ConfigureAwait(false);
         var nearWhite = await StepTest.ReadAsync(_rig, o.NearWhiteCodes, o.Readings, cancellationToken).ConfigureAwait(false);
         Done("steps");
 
+        Stage("Contrast");
         progress?.Report("Contrast: white, then black at the longest exposure");
         await _rig.AutoExposeAsync(new SolidPatch(DeviceRgb.White), 180, cancellationToken).ConfigureAwait(false);
         var contrastPolicy = o.Readings with { MaxClippedFraction = 1 };

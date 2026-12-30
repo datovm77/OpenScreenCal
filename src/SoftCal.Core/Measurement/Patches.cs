@@ -44,6 +44,7 @@ public enum HalftoneGeometry
 public sealed record PatchLayout(double CenterX = 0.5, double CenterY = 0.5, double Size = 0.5, DeviceRgb Surround = default);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+[JsonDerivedType(typeof(RgbCellPatch), "rgb4")]
 [JsonDerivedType(typeof(SolidPatch), "solid")]
 [JsonDerivedType(typeof(HalftonePatch), "halftone")]
 [JsonDerivedType(typeof(PlacementTargetPatch), "target")]
@@ -51,6 +52,13 @@ public abstract record PatchSpec
 {
     /// <summary>Null lets the presenter use its default (close-up) layout.</summary>
     public PatchLayout? Layout { get; init; }
+}
+
+/// <summary>One 4 × 4 device-color cell, tiled on the physical display grid.</summary>
+public sealed record RgbCellPatch(IReadOnlyList<DeviceRgb> Cell) : PatchSpec
+{
+    public IReadOnlyList<DeviceRgb> Cell { get; } = Cell is { Count: 16 }
+        ? Array.AsReadOnly(Cell.ToArray()) : throw new ArgumentException("A 4x4 patch requires 16 pixels.", nameof(Cell));
 }
 
 public sealed record SolidPatch(DeviceRgb Color) : PatchSpec;

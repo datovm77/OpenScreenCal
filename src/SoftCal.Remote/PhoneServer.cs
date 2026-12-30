@@ -27,11 +27,12 @@ public sealed class PhoneServer : IDisposable
     /// <summary>A connection that has not finished its handshake by then is dropped.</summary>
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(10);
 
-    private readonly IPhoneCamera _camera;
+    private volatile IPhoneCamera _camera;
     private readonly PhoneDescription _phone;
     private readonly TcpListener _listener;
     private readonly object _gate = new();
     private string _code = Pairing.NewCode();
+    private readonly DesktopInvite? _invite;
     private int _failures;
     private int _active;
     private long _framesSent;
@@ -46,7 +47,18 @@ public sealed class PhoneServer : IDisposable
         _camera.Faulted += OnCameraFaulted;
     }
 
+    public PhoneServer(IPhoneCamera camera, PhoneDescription phone, DesktopInvite invite, int port = PhoneLink.DefaultPort)
+        : this(camera, phone, port)
+    {
+        _invite = invite;
+        _code = invite.Secret;
+    }
+
     public event EventHandler<PhoneServerStatus>? StatusChanged;
+
+    public Func<bool, CancellationToken, Task<IPhoneCamera>>? SelectLens { get; init; }
+
+    public Func<bool, CancellationToken, Task>? SetProbeLight { get; init; }
 
     /// <summary>The port in use.</summary>
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -82,7 +94,7 @@ public sealed class PhoneServer : IDisposable
             {
                 client = await _listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException || (cancellationToken.IsCancellationRequested && ex is SocketException or ObjectDisposedException))
             {
                 break;
             }
@@ -91,8 +103,7 @@ public sealed class PhoneServer : IDisposable
         }
     }
 
-    /// <summary>Stops listening, and lets go of the camera: an app that starts a new server for it (the iOS app does,
-    /// each time it comes back to the front) leaves nothing of the old one behind.</summary>
+    /// <summary>Stops accepting connections when the app leaves the foreground.</summary>
     public void Dispose()
     {
         _camera.Faulted -= OnCameraFaulted;
@@ -120,7 +131,7 @@ public sealed class PhoneServer : IDisposable
     }
 
     private void Report(PhoneServerState state, string? peer, string? message) =>
-        StatusChanged?.Invoke(this, new PhoneServerStatus(state, Code, peer, message));
+        StatusChanged?.Invoke(this, new PhoneServerStatus(state, _invite is null ? Code : string.Empty, peer, message));
 
     private async Task ServeAsync(TcpClient client, CancellationToken cancellationToken)
     {
@@ -157,6 +168,21 @@ public sealed class PhoneServer : IDisposable
                 {
                     CurrentLink = null;
                     await PutCameraBackAsync().ConfigureAwait(false);
+                    if (SelectLens is not null && _camera.Capabilities.Camera?.Front == false && !cancellationToken.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            var primary = await SelectLens(true, cancellationToken).ConfigureAwait(false);
+                            _camera.Faulted -= OnCameraFaulted;
+                            _camera = primary;
+                            _camera.Faulted += OnCameraFaulted;
+                        }
+                        catch (Exception) { /* The activity may already be closing. */ }
+                    }
+                    if (_invite is not null)
+                    {
+                        lock (_gate) _code = string.Concat(Enumerable.Range(0, 8).Select(_ => Pairing.NewCode()));
+                    }
                     Interlocked.Exchange(ref _active, 0);
                     Report(PhoneServerState.Waiting, null, "SoftCal disconnected.");
                 }
@@ -194,7 +220,14 @@ public sealed class PhoneServer : IDisposable
             return null;
         }
 
-        var key = Pairing.Key(Code);
+        if (Volatile.Read(ref _active) != 0)
+        {
+            await link.SendAsync(new ErrorMessage(0, "This phone is already connected to another PC: disconnect it there first."), cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+        if (_invite is { Valid: false }) return null;
+        var session = Code;
+        var key = Pairing.Key(session);
         if (!Pairing.Same(Pairing.PcProof(key, hello.Nonce, phoneNonce), auth.Mac))
         {
             if (Interlocked.Increment(ref _failures) >= Pairing.MaxFailures)
@@ -202,11 +235,12 @@ public sealed class PhoneServer : IDisposable
                 // Too many guesses: a new code ends them.
                 lock (_gate)
                 {
-                    _code = Pairing.NewCode();
+                    _code = _invite is null ? Pairing.NewCode() : string.Concat(Enumerable.Range(0, 8).Select(_ => Pairing.NewCode()));
                 }
 
                 Interlocked.Exchange(ref _failures, 0);
-                Report(PhoneServerState.Waiting, null, "Too many wrong codes were tried: this is a new code.");
+                if (_invite is not null) Report(PhoneServerState.Waiting, null, "Scan the new desktop QR code.");
+                else Report(PhoneServerState.Waiting, null, "Too many wrong codes were tried: this is a new code.");
             }
 
             await link.SendAsync(new ErrorMessage(0, "Wrong code: type the 6 digits the phone shows."), cancellationToken).ConfigureAwait(false);
@@ -226,6 +260,11 @@ public sealed class PhoneServer : IDisposable
 
         try
         {
+            if (_invite is not null && (session != Code || !_invite.Valid))
+            {
+                Interlocked.Exchange(ref _active, 0);
+                return null;
+            }
             await link.SendAsync(new WelcomeMessage(Pairing.PhoneProof(key, hello.Nonce, phoneNonce), _camera.Capabilities), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception)
@@ -246,14 +285,16 @@ public sealed class PhoneServer : IDisposable
     private async Task CommandsAsync(LinkChannel link, CancellationToken cancellationToken)
     {
         using var session = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var frames = Channel.CreateBounded<FrameMessage>(new BoundedChannelOptions(512) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
-        var commands = Channel.CreateUnbounded<LinkMessage>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        var frames = Channel.CreateBounded<FrameMessage>(new BoundedChannelOptions(64) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+        var commands = Channel.CreateBounded<LinkMessage>(new BoundedChannelOptions(32) { SingleReader = true, SingleWriter = true });
         var pump = Task.Run(() => PumpAsync(link, frames.Reader, session.Token), CancellationToken.None);
         var worker = Task.Run(() => WorkAsync(link, commands.Reader, frames.Writer, session.Token), CancellationToken.None);
         try
         {
+            session.CancelAfter(TimeSpan.FromSeconds(20));
             while (await link.ReceiveAsync(session.Token).ConfigureAwait(false) is { } received)
             {
+                session.CancelAfter(TimeSpan.FromSeconds(20));
                 switch (received.Message)
                 {
                     case null:
@@ -264,10 +305,16 @@ public sealed class PhoneServer : IDisposable
                         await link.SendAsync(new PongMessage(ping.Id, ping.PcTime, _camera.Now), session.Token).ConfigureAwait(false);
                         continue;
                     case CaptureImageMessage capture:
-                        _ = Task.Run(() => SendPictureAsync(link, capture, session.Token), CancellationToken.None);
+                        if (capture.Frames is < 1 or > 120 || capture.Skip is < 0 or > 120 ||
+                            _camera.Capabilities.Camera is not null)
+                        {
+                            await link.SendAsync(new ErrorMessage(capture.Id, "This phone sends statistics only."), session.Token).ConfigureAwait(false);
+                            continue;
+                        }
+                        if (!commands.Writer.TryWrite(capture)) return;
                         continue;
                     case var command:
-                        commands.Writer.TryWrite(command);
+                        if (!commands.Writer.TryWrite(command)) return;
                         continue;
                 }
             }
@@ -306,17 +353,37 @@ public sealed class PhoneServer : IDisposable
                 {
                     switch (message)
                     {
+                        case CaptureImageMessage picture:
+                            await SendPictureAsync(link, picture, cancellationToken).ConfigureAwait(false);
+                            continue;
+                        case GlowMessage light when SetProbeLight is not null && stream is not null && _camera.Capabilities.Camera?.Front == true:
+                            await SetProbeLight(light.On, cancellationToken).ConfigureAwait(false);
+                            reply = new OkMessage(light.Id);
+                            break;
+                        case SelectLensMessage select when SelectLens is not null && stream is null && _camera.Capabilities.Camera?.SupportsSurvey == true:
+                            var next = await SelectLens(select.Front, cancellationToken).ConfigureAwait(false);
+                            if (next.Capabilities.Camera?.Front != select.Front)
+                                throw new InvalidOperationException("Lens selection was not confirmed.");
+                            _camera.Faulted -= OnCameraFaulted;
+                            _camera = next;
+                            _camera.Faulted += OnCameraFaulted;
+                            reply = new LensSelectedMessage(select.Id, next.Capabilities);
+                            break;
                         case PrepareMessage prepare:
                             var controls = await _camera.PrepareAsync(prepare.Lock, cancellationToken).ConfigureAwait(false);
                             reply = new PreparedMessage(prepare.Id, controls, _camera.Capabilities.Raw);
                             break;
                         case ExposureMessage exposure:
+                            if (exposure.Seconds is not (> 0 and <= 60)) throw new InvalidDataException("Invalid exposure.");
                             var set = await _camera.SetExposureAsync(exposure.Seconds, cancellationToken).ConfigureAwait(false);
                             reply = new ExposureSetMessage(exposure.Id, set.Nominal, set.Actual, set.Epoch);
                             break;
                         case StartStreamMessage start:
+                            if (start.Region is not { Width: > 0 and <= 1, Height: > 0 and <= 1,
+                                CenterX: >= 0 and <= 1, CenterY: >= 0 and <= 1, RowBands: >= 0 and <= 1024 })
+                                throw new InvalidDataException("Invalid sampling region.");
                             stream?.Dispose();
-                            stream = _camera.StartStream(start.Region, frame => frames.TryWrite(frame));
+                            stream = _camera.StartStream(start.Region, frame => frames.TryWrite(frame with { StreamId = start.Id }));
                             reply = new OkMessage(start.Id);
                             break;
                         case StopStreamMessage stop:
@@ -431,6 +498,8 @@ public sealed class PhoneServer : IDisposable
         CaptureImageMessage m => m.Id,
         RestoreMessage m => m.Id,
         FocusMessage m => m.Id,
+        SelectLensMessage m => m.Id,
+        GlowMessage m => m.Id,
         _ => 0,
     };
 }
