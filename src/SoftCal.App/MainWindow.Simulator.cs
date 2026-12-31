@@ -76,7 +76,7 @@ public partial class MainWindow
         ReadDdcButton.Visibility = hidden;
         TestDdcButton.Visibility = hidden;
         PanelLookupButton.Visibility = hidden;
-        Title = Simulated ? TrFormat("{0} - demo mode", "Soft Color Calibrator V1.0") : "Soft Color Calibrator V1.0";
+        Title = Simulated ? TrFormat("{0} - demo mode", "OpenScreenCal") : "OpenScreenCal";
         DdcStatus.Text = Simulated ? Tr(SimulatorValues) : string.Empty;
         if (Simulated)
         {

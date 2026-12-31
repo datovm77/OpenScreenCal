@@ -27,7 +27,7 @@ internal sealed partial class RelativeTrial(MeasurementRig rig, IProgress<string
     private static Vec3 Decode(Vec3 x) => x.Map(t => 255 * Math.Pow(Math.Max(0, t), 1 / 2.2));
     private static double Energy(IEnumerable<Vec3> rows) => Math.Sqrt(rows.Average(v => v.Dot(v) / 3));
     private static Vec3 Span(Vec3 v) => v - Vec3.One * (v.Sum / 3);
-    private sealed record Batch(double[] Time, Vec3[] Values, Vec3 White);
+    internal sealed record Batch(double[] Time, Vec3[] Values, Vec3 White);
     private int _epoch;
     internal Action<string, object>? Archive { get; init; }
     internal double? RefreshRate { get; init; }
@@ -38,11 +38,13 @@ internal sealed partial class RelativeTrial(MeasurementRig rig, IProgress<string
     private Batch? _baseline;
     private double[][] _training = [];
 
-    private async Task<Batch> Read(DeviceRgb[] colors, bool reverse, RelativeRgb? model, CancellationToken token, bool sham = false)
+    private async Task<Batch> Read(DeviceRgb[] colors, bool reverse, RelativeRgb? model, CancellationToken token, bool sham = false, PatchSpec[]? exact=null)
     {
+        if(exact!=null && (exact.Length!=colors.Length || sham || model!=null))throw new ArgumentException(nameof(exact));
+        var policy=exact==null?Policy:Policy with {SettleMarginSeconds=.145};
         async Task<Reading> Take(PatchSpec patch)
         {
-            var v = await rig.ReadAsync(patch, Policy, token).ConfigureAwait(false);
+            var v = await rig.ReadAsync(patch, policy, token).ConfigureAwait(false);
             if (v.ExposureEpoch != _epoch || v.Frames < 6 || !double.IsFinite(v.Mean.Sum + v.StdError.Sum) ||
                 v.Mean.Max > 241 || v.StdError.Max > Math.Max(.05, v.Mean.Max * .0025) ||
                 (v.Mean.Max > 100 && v.MaxClippedFraction > .001))
@@ -58,7 +60,7 @@ internal sealed partial class RelativeTrial(MeasurementRig rig, IProgress<string
         {
             int i = reverse ? colors.Length - n - 1 : n;
             var color = colors[i];
-            readings[i] = await Take(sham ? new RgbCellPatch(Enumerable.Repeat(color, 16).ToArray()) :
+            readings[i] = await Take(exact!=null ? exact[i] : sham ? new RgbCellPatch(Enumerable.Repeat(color, 16).ToArray()) :
                 model is null ? new SolidPatch(color) : new RgbCellPatch(model.Pixels(color, reverse)));
         }
         var w1 = await Take(new SolidPatch(G(255)));

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -31,6 +30,11 @@ public sealed record PatchWindowOptions
     /// pointer) or the patch missing from it, so readings taken meanwhile are taken again (<see cref="IPatchWatch"/>).
     /// Measurements turn it on; the camera's placement view does not need it.</summary>
     public bool WatchForCover { get; init; }
+
+    /// <summary>Require uninterrupted evidence of the current RGB values for each reading. Implies WatchForCover.</summary>
+    public bool StrictCoverage { get; init; }
+
+    public bool LinearCoverage15 { get; init; }
 
     /// <summary>For a screen that dims itself when much of it is bright (OLED): the gray around each patch keeps the
     /// screen's total light the same (<see cref="SoftCal.Core.Measurement.ConstantLight"/>). Patches with a layout of
@@ -89,15 +93,16 @@ public sealed record ReadbackResult(
 /// duplication to prove pixel exactness and to catch overlays, and with <see cref="PatchWindowOptions.WatchForCover"/>
 /// it is watched the whole time, so a reading taken while something covered the patch is taken again.
 /// </summary>
-public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
+public sealed partial class D3DPatchWindow : IPatchPresenter, IPatchWatch, IPatchCoverageStart, IDisposable
 {
     private const uint WmInvoke = PInvoke.WM_APP + 1;
-    private const uint WmQuit = PInvoke.WM_APP + 2;
     private static int _classCounter;
 
     private readonly PatchWindowOptions _options;
     private readonly Thread _thread;
-    private readonly ConcurrentQueue<Action> _queue = new();
+    private readonly PresentCadence _cadence;
+    private readonly object _idleGate = new();
+    private readonly PatchDispatch _dispatch = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly WNDPROC _wndProc;
     private readonly List<PendingTiming> _pending = [];
@@ -122,14 +127,13 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
     /// <summary>When presents started failing in a row (0: they succeed); after a few seconds of it, waiting patches
     /// fail instead of waiting for ever (the graphics driver was reset or removed).</summary>
     private long _failingSinceTicks;
-    private bool _quit;
-    private bool _disposed;
     private volatile bool _hidden;
 
     private D3DPatchWindow(string deviceName, PatchWindowOptions options)
     {
         DeviceName = deviceName;
         _options = options;
+        _cadence = new PresentCadence(options.StrictCoverage);
         _wndProc = WindowProc;
         _thread = new Thread(ThreadMain) { IsBackground = true, Name = "SoftCal patch window " + deviceName };
         if (options.DrawGuide is not null) _thread.SetApartmentState(ApartmentState.STA);
@@ -153,7 +157,7 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
 
     /// <summary>Why the screen cannot be watched for anything covering the patch (desktop duplication refused); null
     /// while it can or when it is not watched.</summary>
-    public string? WatchProblem => _watch?.Problem;
+    public string? WatchProblem => _dispatch.Failure?.Message ?? _watch?.Problem ?? (_watch is null && _options.StrictCoverage ? CoverContinuity.Unavailable : null);
 
     /// <summary>Opens the window on the monitor with the given GDI device name (e.g. \\.\DISPLAY2).</summary>
     public static D3DPatchWindow Open(string deviceName, PatchWindowOptions? options = null)
@@ -189,10 +193,17 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
 
         Post(() =>
         {
-            Upload(patch);
-            _awaitingPresent?.Complete(null);
-            _awaitingPresent = pending;
-        });
+            try
+            {
+                Upload(patch);
+                _awaitingPresent?.Complete(null);
+                _awaitingPresent = pending;
+            }
+            catch (Exception error)
+            {
+                Stop(error);
+            }
+        }, pending.Task, pending.Fail);
         return pending.Task;
     }
 
@@ -203,6 +214,7 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
     public void SetVisible(bool visible) => Post(() =>
     {
         _hidden = !visible;
+        _cadence.RequirePresent();
         _watch?.Expect(visible ? _watchedPixels : null);
         if (visible)
         {
@@ -215,48 +227,92 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
         }
     });
 
+    public async Task<double?> FirstClearAsync(PresentedPatch patch,CancellationToken cancellationToken)
+    {
+        if (!_options.StrictCoverage) return null;
+        if (_watch is not {} watch || !ReferenceEquals(_current,patch.Patch))
+            throw new MeasurementException("Missing or superseded desktop coverage.");
+        var start=await watch.WaitUntilClearAsync(0,8,cancellationToken).ConfigureAwait(false);
+        if (!ReferenceEquals(_current,patch.Patch) || start==null)
+            throw new MeasurementException(watch.Problem ?? "No verified desktop image for this patch.");
+        return start;
+    }
+
     public Task<string?> DisturbanceAsync(double fromSeconds, double untilSeconds, CancellationToken cancellationToken) =>
-        _watch?.DisturbanceAsync(fromSeconds, untilSeconds, cancellationToken) ?? Task.FromResult<string?>(null);
+        _dispatch.Closed ? Task.FromResult<string?>(WatchProblem ?? CoverContinuity.Unavailable) :
+        _watch?.DisturbanceAsync(fromSeconds, untilSeconds, cancellationToken) ?? Task.FromResult<string?>(_options.StrictCoverage ? CoverContinuity.Unavailable : null);
 
     public Task<double?> WaitUntilClearAsync(double clearSeconds, double timeoutSeconds, CancellationToken cancellationToken) =>
+        _dispatch.Closed ? Task.FromResult<double?>(null) :
         _watch?.WaitUntilClearAsync(clearSeconds, timeoutSeconds, cancellationToken)
-        ?? Task.FromResult<double?>(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+        ?? Task.FromResult<double?>(_options.StrictCoverage ? null : Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
 
     /// <summary>Reads the monitor back through desktop duplication and compares it with the current patch.</summary>
     public async Task<ReadbackResult> VerifyAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var completion = new TaskCompletionSource<ReadbackResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Post(() => completion.TrySetResult(Readback()));
+        Post(() => completion.TrySetResult(Readback()), completion.Task, error => completion.TrySetException(error));
         return await completion.Task.ConfigureAwait(false);
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        // Stop is also the quit signal. It does not depend on a valid HWND, a live message queue,
+        // or capacity for one more PostMessage. Only the render thread destroys its windows.
+        Stop();
+        if (_options.StrictCoverage)
         {
-            return;
-        }
+            try
+            {
+                PatchWorkers.ConfirmExit(Thread.CurrentThread == _thread, _thread.Join, 5, "the patch window");
+            }
+            catch (Exception error)
+            {
+                _dispatch.Stop(error);
+                throw;
+            }
 
-        _disposed = true;
-        if (_hwnd != HWND.Null)
-        {
-            PInvoke.PostMessage(_hwnd, WmQuit, default, default);
+            if (_dispatch.Failure is { } failure)
+            {
+                throw new InvalidOperationException("Patch display or shutdown failed: " + failure.Message, failure);
+            }
         }
-
-        if (_thread.IsAlive && Thread.CurrentThread != _thread)
+        else if (Thread.CurrentThread != _thread && !_thread.Join(TimeSpan.FromSeconds(5)))
         {
-            _thread.Join(TimeSpan.FromSeconds(5));
+            _dispatch.Stop(new TimeoutException("The patch thread did not stop."));
         }
     }
 
-    private void Post(Action work)
+    private void Stop(Exception? error = null)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        _queue.Enqueue(work);
-        if (!PInvoke.PostMessage(_hwnd, WmInvoke, default, default))
+        _dispatch.Stop(error);
+        _watch?.RequestStop();
+        WakeRenderer();
+    }
+
+    private void Post(Action work, Task? completion = null, Action<Exception>? fail = null)
+    {
+        try
         {
-            throw new InvalidOperationException("The patch window is gone.");
+            _dispatch.Send(work, () => _hwnd != HWND.Null && PInvoke.PostMessage(_hwnd, WmInvoke, default, default),
+                completion, fail);
+        }
+        finally
+        {
+            if (_dispatch.Closed) _watch?.RequestStop();
+            WakeRenderer();
+        }
+    }
+
+    private void WakeRenderer()
+    {
+        if (_options.StrictCoverage)
+        {
+            lock (_idleGate)
+            {
+                System.Threading.Monitor.Pulse(_idleGate);
+            }
         }
     }
 
@@ -281,42 +337,40 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
 
             CreateWindow(Monitor.Bounds);
             CreateGraphics();
-            if (_options.WatchForCover)
+            if (_options.WatchForCover || _options.StrictCoverage)
             {
                 // The square where the camera rests: the default patch's, whatever a patch's own layout.
-                _watch = new PatchCoverWatch(DeviceName, Monitor.Bounds, PatchRasterizer.Rect(_options.DefaultLayout, Width, Height));
+                _watch = new PatchCoverWatch(DeviceName, Monitor.Bounds, PatchRasterizer.Rect(_options.DefaultLayout, Width, Height),
+                    _options.StrictCoverage, RefreshPeriodSeconds, _options.StrictCoverage ? Stop : null,_options.LinearCoverage15);
             }
 
             Upload(new SolidPatch(_options.DefaultLayout.Surround) { Layout = _options.DefaultLayout });
+            if (_dispatch.Closed) throw new InvalidOperationException(WatchProblem ?? "The display closed during startup.");
             _ready.TrySetResult();
+            RenderLoop();
         }
         catch (Exception ex)
         {
+            Stop(ex);
             _ready.TrySetException(ex);
-            Cleanup();
-            return;
-        }
-
-        try
-        {
-            RenderLoop();
         }
         finally
         {
+            Stop();
             Cleanup();
         }
     }
 
-    /// <summary>Pumps messages and presents the current patch at every vblank (Present(1) paces the loop).</summary>
+    /// <summary>Present every vblank until timing is resolved. Only strict mode idles between keepalives.</summary>
     private void RenderLoop()
     {
-        while (!_quit)
+        while (!_dispatch.Closed)
         {
-            while (PInvoke.PeekMessage(out var msg, HWND.Null, 0, 0, PEEK_MESSAGE_REMOVE_TYPE.PM_REMOVE))
+            while (!_dispatch.Closed && PInvoke.PeekMessage(out var msg, HWND.Null, 0, 0, PEEK_MESSAGE_REMOVE_TYPE.PM_REMOVE))
             {
                 if (msg.message == PInvoke.WM_QUIT)
                 {
-                    _quit = true;
+                    Stop(new InvalidOperationException("The patch message loop was terminated."));
                     break;
                 }
 
@@ -324,7 +378,7 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
                 PInvoke.DispatchMessage(msg);
             }
 
-            if (_quit)
+            if (_dispatch.Closed)
             {
                 break;
             }
@@ -333,6 +387,28 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
             {
                 // A hidden flip-model window's Present returns at once: wait instead of spinning.
                 Thread.Sleep(15);
+                continue;
+            }
+
+            if(_pulse is {} moving)
+            {
+                moving.Draw(this);
+                continue;
+            }
+
+            if (_options.StrictCoverage && _cadence.CanIdle(Stopwatch.GetTimestamp(), _awaitingPresent is not null,
+                    _pending.Count, _failingSinceTicks != 0))
+            {
+                // A static patch requires no new pixels. The independent duplication thread keeps watching
+                // continuously. Wake immediately for posted work and regularly pump other window messages.
+                lock (_idleGate)
+                {
+                    if (_dispatch.Empty && !_dispatch.Closed)
+                    {
+                        System.Threading.Monitor.Wait(_idleGate, 12);
+                    }
+                }
+
                 continue;
             }
 
@@ -384,7 +460,9 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
         PInvoke.DwmSetWindowAttribute(_hwnd, DWMWINDOWATTRIBUTE.DWMWA_EXCLUDED_FROM_PEEK, &on, (uint)sizeof(BOOL));
         PInvoke.DwmSetWindowAttribute(_hwnd, DWMWINDOWATTRIBUTE.DWMWA_DISALLOW_PEEK, &on, (uint)sizeof(BOOL));
 
-        PInvoke.SetWindowPos(_hwnd, HWND.HWND_TOPMOST, bounds.X, bounds.Y, bounds.Width, bounds.Height, SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW);
+        if (!PInvoke.SetWindowPos(_hwnd, HWND.HWND_TOPMOST, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW))
+            throw new InvalidOperationException("Cannot show the target on the selected display.");
         if (!PInvoke.GetClientRect(_hwnd, out var client) || client.right - client.left != bounds.Width || client.bottom - client.top != bounds.Height)
         {
             throw new InvalidOperationException(
@@ -493,8 +571,22 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
     {
         PatchRasterizer.Render(patch, Width, Height, _pixels, LayoutOf(patch));
         _options.DrawGuide?.Invoke(_pixels, Width, Height);
+        if(_stamp18>0)
+        {
+            // Unique source token outside the optical area. Output is never recaptured as new input.
+            var at=4*(8*Width+8);
+            _pixels[at]=(byte)(_stamp18&255);
+            _pixels[at+1]=(byte)((_stamp18>>8)&255);
+            _pixels[at+2]=193;_pixels[at+3]=255;
+        }
         _context!.UpdateSubresource(new ReadOnlySpan<byte>(_pixels), _patchTexture!, 0, (uint)(Width * 4), 0, null);
+        ArmCoverage(patch);
+    }
+
+    private void ArmCoverage(PatchSpec patch)
+    {
         _current = patch;
+        _cadence.RequirePresent();
         if (_watch is { } watch)
         {
             // What the watched square must show from now on (the watch keeps a copy: _pixels changes with each patch).
@@ -522,7 +614,7 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
             _context!.CopyResource(backBuffer, _patchTexture!);
         }
 
-        var result = swapChain.Present(1, PresentFlags.None);
+        var result=swapChain.Present(1,PresentFlags.None);
         var presentCall = Stopwatch.GetTimestamp();
         if (result.Failure)
         {
@@ -535,6 +627,7 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
             else if (presentCall - _failingSinceTicks > 3 * Stopwatch.Frequency)
             {
                 var error = new InvalidOperationException($"The graphics card stopped showing the measurement patch ({result.Description}); its driver may have been reset.");
+                if (_options.StrictCoverage) throw error;
                 _awaitingPresent?.Fail(error);
                 _awaitingPresent = null;
                 foreach (var p in _pending)
@@ -550,6 +643,7 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
         }
 
         _failingSinceTicks = 0;
+        _cadence.Presented(presentCall);
 
         if (_awaitingPresent is { } pending)
         {
@@ -723,20 +817,29 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
 
     private LRESULT WindowProc(HWND hwnd, uint message, WPARAM wParam, LPARAM lParam)
     {
+        try
+        {
+            return HandleMessage(hwnd, message, wParam, lParam);
+        }
+        catch (Exception error)
+        {
+            // Never propagate a managed exception across the USER32 callback.
+            Stop(error);
+            return new LRESULT(0);
+        }
+    }
+
+    private LRESULT HandleMessage(HWND hwnd, uint message, WPARAM wParam, LPARAM lParam)
+    {
         switch (message)
         {
             case WmInvoke:
-                while (_queue.TryDequeue(out var work))
-                {
-                    work();
-                }
-
-                return new LRESULT(0);
-            case WmQuit:
-                PInvoke.DestroyWindow(hwnd);
+                _dispatch.Drain();
+                if (_dispatch.Closed) _watch?.RequestStop();
                 return new LRESULT(0);
             case PInvoke.WM_DESTROY:
-                PInvoke.PostQuitMessage(0);
+                if (!_dispatch.Closed) Stop(new InvalidOperationException("The patch window was closed."));
+                _hwnd = HWND.Null;
                 return new LRESULT(0);
             case PInvoke.WM_SETCURSOR:
                 // Hide the pointer over the patch window.
@@ -753,44 +856,36 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
 
     private void Cleanup()
     {
-        while (_queue.TryDequeue(out var work))
-        {
-            work();
-        }
-
-        _watch?.Dispose();
-
-        _awaitingPresent?.Fail(new ObjectDisposedException(nameof(D3DPatchWindow)));
-        foreach (var p in _pending)
-        {
-            p.Fail(new ObjectDisposedException(nameof(D3DPatchWindow)));
-        }
-
+        // Completion sources were failed by Stop. Never run queued uploads/paints during teardown.
+        _awaitingPresent = null;
         _pending.Clear();
-        _stagingTexture?.Dispose();
-        _patchTexture?.Dispose();
-        _swapChain?.Dispose();
-        _context?.ClearState();
-        _context?.Dispose();
-        _device?.Dispose();
-        _output?.Dispose();
-        _adapter?.Dispose();
-        _factory?.Dispose();
-        if (_hwnd != HWND.Null)
-        {
-            PInvoke.DestroyWindow(_hwnd);
-            _hwnd = HWND.Null;
-        }
-
-        if (_className.Length > 0)
-        {
-            PInvoke.UnregisterClass(_className, PInvoke.GetModuleHandle((string?)null));
-        }
-
-        if (_options.KeepDisplayAwake)
-        {
-            PInvoke.SetThreadExecutionState(EXECUTION_STATE.ES_CONTINUOUS);
-        }
+        PatchWorkers.Release(_dispatch.Stop,
+            () =>
+            {
+                if (_hwnd != HWND.Null && !PInvoke.DestroyWindow(_hwnd))
+                    throw new InvalidOperationException("Cannot destroy the patch window.");
+                if (_hwnd != HWND.Null)
+                    throw new InvalidOperationException("The patch window did not confirm destruction.");
+            },
+            () =>
+            {
+                if (_className.Length > 0 && !PInvoke.UnregisterClass(_className, PInvoke.GetModuleHandle((string?)null)))
+                    throw new InvalidOperationException("Cannot unregister the patch class.");
+            },
+            () =>
+            {
+                if (_options.KeepDisplayAwake) PInvoke.SetThreadExecutionState(EXECUTION_STATE.ES_CONTINUOUS);
+            },
+            () => _watch?.Dispose(),
+            () => _stagingTexture?.Dispose(),
+            () => _patchTexture?.Dispose(),
+            () => _swapChain?.Dispose(),
+            () => _context?.ClearState(),
+            () => _context?.Dispose(),
+            () => _device?.Dispose(),
+            () => _output?.Dispose(),
+            () => _adapter?.Dispose(),
+            () => _factory?.Dispose());
     }
 
     /// <summary>A patch waiting for its first present and then for the vblank it went out on.</summary>
@@ -823,5 +918,139 @@ public sealed class D3DPatchWindow : IPatchPresenter, IPatchWatch, IDisposable
         public void Fail(Exception error) => _completion.TrySetException(error);
 
         public void Cancel(CancellationToken cancellationToken) => _completion.TrySetCanceled(cancellationToken);
+    }
+}
+
+/// <summary>Render-thread-only throttle. Readback calls PresentFrame directly and bypasses the idle gate.</summary>
+internal sealed class PresentCadence(bool strict)
+{
+    private long _next;
+
+    internal void RequirePresent() => _next = 0;
+
+    internal void Presented(long at) => _next = at + Stopwatch.Frequency / 10;
+
+    internal bool CanIdle(long now, bool awaiting, int pending, bool failed) =>
+        strict && !awaiting && pending == 0 && !failed && now < _next;
+}
+
+/// <summary>Serializes publication with shutdown. A dequeued present still waits for frame statistics,
+/// so track its completion until it finishes, separately from the queue of work.</summary>
+internal sealed class PatchDispatch
+{
+    private readonly object _gate = new();
+    private readonly Queue<Action> _work = new();
+    private readonly Dictionary<Task, Action<Exception>> _waiting = new();
+    private volatile bool _closed;
+    private volatile Exception? _failure;
+
+    internal bool Closed => _closed;
+    internal Exception? Failure => _failure;
+
+    internal bool Empty
+    {
+        get { lock (_gate) return _work.Count == 0; }
+    }
+
+    internal void Send(Action work, Func<bool> notify, Task? completion = null, Action<Exception>? fail = null)
+    {
+        Exception error;
+        lock (_gate)
+        {
+            if (!_closed)
+            {
+                try
+                {
+                    // USER32 posts asynchronously. The recipient also acquires _gate before dequeueing.
+                    if (!notify()) throw new InvalidOperationException("Could not notify the patch window.");
+                    _work.Enqueue(work);
+                    if (completion is not null && fail is not null)
+                    {
+                        _waiting.Add(completion, fail);
+                        _ = completion.ContinueWith(t =>
+                        {
+                            lock (_gate) _waiting.Remove(t);
+                        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Stop(ex);
+                }
+            }
+
+            error = _failure is { } reason
+                ? new InvalidOperationException("The patch thread stopped: " + reason.Message, reason)
+                : new ObjectDisposedException(nameof(D3DPatchWindow));
+        }
+
+        if (fail is null) throw error;
+        fail(error);
+    }
+
+    internal void Drain()
+    {
+        while (true)
+        {
+            Action action;
+            lock (_gate)
+            {
+                if (_closed || _work.Count == 0) return;
+                action = _work.Dequeue();
+            }
+
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                Stop(ex);
+                return;
+            }
+        }
+    }
+
+    internal void Stop(Exception? failure = null)
+    {
+        Action<Exception>[] callbacks;
+        lock (_gate)
+        {
+            _failure ??= failure;
+            if (_closed) return;
+            _closed = true;
+            _work.Clear();
+            callbacks = [.. _waiting.Values];
+            _waiting.Clear();
+        }
+
+        var error = failure ?? new ObjectDisposedException(nameof(D3DPatchWindow));
+        foreach (var fail in callbacks)
+        {
+            try { fail(error); }
+            catch (Exception ex) { lock (_gate) _failure ??= ex; }
+        }
+    }
+}
+
+internal static class PatchWorkers
+{
+    internal static void ConfirmExit(bool sameThread, Func<TimeSpan, bool> join, int seconds, string name)
+    {
+        if (sameThread || !join(TimeSpan.FromSeconds(seconds)))
+        {
+            throw new InvalidOperationException($"Could not confirm shutdown of {name}.");
+        }
+    }
+
+    internal static void Release(Action<Exception> report, params Action[] steps)
+    {
+        foreach (var step in steps)
+        {
+            try { step(); }
+            catch (Exception error) { report(error); }
+        }
     }
 }

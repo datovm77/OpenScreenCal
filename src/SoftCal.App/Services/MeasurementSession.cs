@@ -54,7 +54,7 @@ internal sealed record MeasurementRequest(
     PhoneClient? Phone = null,
     IRigObserver? Observer = null,
     Func<CancellationToken, Task>? WaitForPlacement = null,
-    ScreenSurveyResult? Survey = null, bool HardwareTrial = false)
+    ScreenSurveyResult? Survey = null, bool HardwareTrial = false, bool BlueTrial = false)
 {
     /// <summary>Only a rear phone camera is accepted for contact measurement.</summary>
     public bool Contact => Phone?.Capabilities.Camera?.Front == false;
@@ -997,7 +997,7 @@ internal static partial class MeasurementSession
                 if (link.Clock.Uncertainty is not (>= 0 and < .12))
                     throw new MeasurementStoppedException("Phone timing is unreliable. Reconnect on a stable network.");
                 patches = patches with { DrawGuide = guide.Draw };
-                if (request.HardwareTrial) patches=patches with { DefaultLayout = new PatchLayout(.5,.4,.60) };
+                if (request.HardwareTrial) patches=patches with { DefaultLayout = new PatchLayout(.5,.4,.60), StrictCoverage=request.BlueTrial };
                 if (monitor.RefreshRateHz is > 0) phone.AlignExposureSteps(monitor.RefreshRateHz.Value);
             }
             using var window = D3DPatchWindow.Open(monitor.DeviceName, patches);

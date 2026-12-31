@@ -56,6 +56,18 @@ public sealed class RelativeRgb
         return [..rank.Select(t=>flip?15-t:t).Select(r=>new DeviceRgb(Code(0,r),Code(1,r),Code(2,r)))];
     }
 
+    // Each weight V10 can use is exactly one of i/8, j/12 or k/22.
+    // Three 64-wide lookups reproduce the finite model without 3D interpolation.
+    public int[][] PackedDoses17()
+    {
+        return Enumerable.Range(0,45*64).Select(i=>{
+            int row=i/64,code=12+i%64;
+            double w=row<9 ? row/8d : row<22 ? (row-9)/12d : (row-22)/22d;
+            return Enumerable.Range(0,3).Select(c=>(int)Math.Floor(.5+16*w*
+                Math.Clamp(inverse[c][code]-code,-1.75,1.75))).ToArray();
+        }).ToArray();
+    }
+
     /// <summary>Only the neutral axis can be sampled into independent 1D ramps. Verify this separately on the actual display.</summary>
     public CalibrationCurves NeutralProjection()
     {

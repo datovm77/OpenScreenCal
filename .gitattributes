@@ -11,3 +11,4 @@
 *.jpg binary
 *.ico binary
 *.icc binary
+/src/SoftCal.Core/Measurement/BlueNoise64.bin binary

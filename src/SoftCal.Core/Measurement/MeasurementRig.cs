@@ -253,6 +253,15 @@ public sealed class MeasurementRig : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(shown);
         policy ??= ReadPolicy.Default;
         var notBefore = double.NegativeInfinity;
+        if (Presenter is IPatchCoverageStart strict &&
+            await strict.FirstClearAsync(shown,cancellationToken).ConfigureAwait(false) is double since)
+        {
+            // A frame can be optically settled yet start before the desktop
+            // observer's first positive evidence. Only defer the unsupported
+            // part of its coverage window. Keep the actual present timestamp.
+            if (!double.IsFinite(since)) throw new MeasurementException("Missing coverage timestamp.");
+            notBefore=since + CoverMarginSeconds + .001 - policy.SettleMarginSeconds;
+        }
         for (var retakes = 0; ; retakes++)
         {
             var reading = await ReadOnceAsync(shown, policy, notBefore, cancellationToken).ConfigureAwait(false);

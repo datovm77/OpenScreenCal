@@ -26,7 +26,7 @@ public partial class MainWindow
         return dir;
     }
 
-    private async Task CalibrateV11Async()
+    private async Task CalibrateV11Async(bool blue=false)
     {
         if (Busy || BlockedHere || Simulated || !ContactMode || SelectedMonitor is not {} screen || MeasuringPhone is not {} sensor) return;
         if (InstallKey is not {} installKey || !CanChangeWindows()) return;
@@ -44,9 +44,11 @@ public partial class MainWindow
         }
         var identity=CalibrationIdentity;
         var mode=CurrentProfileName;
-        if (MessageBox.Show(this,Local(
+        if (MessageBox.Show(this,blue?Local(
+            "Measure V21 using local screen capture and the phone? Capture frames stay in memory. After verification you can save the model and keep OpenScreenCal running for live correction. Esc stops it.",
+            "使用手机和本机桌面捕获验证 V21？不保存桌面画面。验证通过后可保存模型，运行软件时实时校色，按 Esc 可停止。"):Local(
             "Temporarily test Windows color profiles and restore your original settings? You can keep a verified result afterwards.",
-            "测量期间将临时切换 Windows 颜色配置，测完恢复原设置。通过复测后可选择保留。现在开始？"),"MHC2",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;
+            "测量期间将临时切换 Windows 颜色配置，测完恢复原设置。通过复测后可选择保留。现在开始？"),blue?"OpenScreenCal · V21":"MHC2",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;
         string dir;
         try {dir=CreateTrialDir();}
         catch(Exception e) when(e is IOException or UnauthorizedAccessException){Log(e.Message);return;}
@@ -82,7 +84,10 @@ public partial class MainWindow
             var systemPrior=DisplayProfileAssociation.GetDefault(target,true);
             var original=new GdiGammaRampDevice(screen.DeviceName).Read();
             StepAside(null);
-            var verified=await MeasurementSession.VerifyHardwareAsync(request,dir,logger,cts.Token);
+            int[][]? nodes=null;
+            VerifiedMhc? verified=null;
+            if(blue)nodes=await MeasurementSession.VerifyBlueAsync(request,logger,cts.Token);
+            else verified=await MeasurementSession.VerifyHardwareAsync(request,dir,logger,cts.Token);
             StepBack();
             bool Restored()=>SameMonitor(screen) && identity==CalibrationIdentity && PerUserProfiles.IsOn(key)==initial &&
                 prior==DisplayProfileAssociation.GetDefault(target) && systemPrior==DisplayProfileAssociation.GetDefault(target,true) && new GdiGammaRampDevice(screen.DeviceName).Read().SameAs(original)
@@ -90,6 +95,25 @@ public partial class MainWindow
             if(!Restored()) throw new MeasurementStoppedException("Check restoration before continuing.");
             logger.Report(Local("Measurement report ","测量记录 ")+dir);
             System.Media.SystemSounds.Asterisk.Play();
+            if(blue)
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                if(nodes==null || !Restored())throw new MeasurementStoppedException("No verified V21 model.");
+                MhcTrial.Preflight(screen);
+                var model=BlueProfile.Create(screen,nodes);
+                if(MessageBox.Show(this,Local(
+                    "Verification passed. Save this display's V21 model, replacing any previous V21 model, and enable it now? Remove the phone first. Live correction requires this app to stay open.",
+                    "复测通过。请移开手机。保存并启用这台显示器的 V21 模型？这会替换旧的 V21 模型。实时校色需要保持软件运行。"),
+                    "OpenScreenCal",MessageBoxButton.OKCancel,MessageBoxImage.Question)!=MessageBoxResult.OK)return;
+                cts.Token.ThrowIfCancellationRequested();
+                if(!Restored() || BlockedHere)throw new MeasurementStoppedException("Display changed.");
+                MhcTrial.Preflight(screen);
+                model.ValidateFor(screen);
+                _blueStore.Save(model);
+                RefreshBlue();
+                await StartBlue(screen,model);
+                return;
+            }
             if(verified==null)
             {
                 logger.Report(Local("Verification failed. Original settings restored.", "复测未通过，已恢复原设置。"));

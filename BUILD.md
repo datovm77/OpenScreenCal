@@ -1,5 +1,18 @@
 # Windows 构建
 
+## V21 desktop from source
+
+Run this in a Windows 11 x64 checkout with the .NET 10 SDK from [global.json](global.json). The [Android APK](https://github.com/datovm77/soft-color-calibrator/releases/tag/v1.0.0) uses the same phone protocol. An Android SDK is only required to build your own APK.
+
+~~~powershell
+dotnet publish src/SoftCal.App/SoftCal.App.csproj -c Release -r win-x64 --self-contained true -o dist/OpenScreenCal
+& .\dist\OpenScreenCal\SoftColorCalibrator.exe
+~~~
+
+Use [the live calibration guide](docs/live-v21.md) for compatibility, storage and rollback.
+
+## 同时构建 Windows 与 Android
+
 项目基线使用 .NET SDK 10.0.401，global.json 选用 Microsoft.Testing.Platform。Android 需要 .NET Android workload、本机 JDK 21、Android SDK platform 36、build-tools 36.0.0。使用 PowerShell 7，从仓库根目录执行。首次还原依赖需要联网；校色过程不需要互联网。
 
 源码仓库不包含 SDK、签名私钥或 NuGet 缓存。全新环境可安装对应 SDK 后执行 dotnet workload install android。确保 ANDROID_HOME 指向已接受许可并安装好的 SDK，JAVA_HOME 指向 JDK 根目录。

@@ -16,7 +16,7 @@ namespace SoftCal.Windows.Patches;
 /// Watches the screen under a patch window through DXGI desktop duplication, and remembers when anything but the patch
 /// reached the part of the screen where the camera rests (the default patch square): another window or a notification
 /// over it, a taskbar preview or "peek", the pointer, or the patch window missing altogether (Show desktop, a UAC prompt,
-/// the lock screen, a display change). About 30 times a second it compares that square of the desktop image with the
+/// the lock screen, a display change). Normally at 30 Hz, in strict mode on each desktop update, it compares the square with the
 /// pixels the window drew. Times are QPC seconds: the clock of the window's present times and of the camera's frames.
 /// </summary>
 internal sealed class PatchCoverWatch : IDisposable
@@ -38,13 +38,17 @@ internal sealed class PatchCoverWatch : IDisposable
     /// <summary>A pointer's size: one whose box reaches the square is over it.</summary>
     private const int PointerSize = 32;
 
+    private readonly bool _linear15;
+    private Format CoverageFormat=>_linear15?Format.R16G16B16A16_Float:Format.B8G8R8A8_UNorm;
     private readonly string _deviceName;
     private readonly PixelBounds _monitor;
     private readonly PatchRect _region;
     private readonly Thread _thread;
     private readonly object _gate = new();
     private readonly List<Episode> _past = [];
+    private readonly CoverContinuity? _strict;
     private volatile Expectation? _expected;
+    private readonly Action<Exception>? _onFailure;
     private volatile string? _problem;
     private volatile bool _stop;
 
@@ -58,8 +62,17 @@ internal sealed class PatchCoverWatch : IDisposable
     /// <param name="deviceName">The monitor's GDI name (e.g. \\.\DISPLAY2).</param>
     /// <param name="monitor">The monitor's bounds on the desktop, in physical pixels.</param>
     /// <param name="region">The square watched, in the monitor's pixels.</param>
-    public PatchCoverWatch(string deviceName, PixelBounds monitor, PatchRect region)
+    /// <param name="strictCoverage">Require positive proof of continuous, exact patch pixels.</param>
+    /// <param name="refreshPeriod">Monitor refresh period, in seconds.</param>
+    /// <param name="onFailure">Stops a strict presenter when desktop supervision fails.</param>
+    /// <param name="linear15">Check scRGB desktop frames in ACM with strict sRGB code reconstruction.</param>
+    public PatchCoverWatch(string deviceName, PixelBounds monitor, PatchRect region, bool strictCoverage = false,
+        double refreshPeriod = 1.0 / 60, Action<Exception>? onFailure = null,bool linear15=false)
     {
+        if(linear15 && !strictCoverage)throw new ArgumentException("ACM requires strict coverage.");
+        _linear15=linear15;
+        _onFailure = onFailure;
+        _strict = strictCoverage ? new CoverContinuity(refreshPeriod) : null;
         _deviceName = deviceName;
         _monitor = monitor;
         _region = region;
@@ -76,11 +89,25 @@ internal sealed class PatchCoverWatch : IDisposable
 
     /// <summary>What the square should show from now on (its BGRA rows, as the window drew them), or null while the
     /// window is hidden and nothing is expected there.</summary>
-    public void Expect(byte[]? regionPixels) =>
-        _expected = regionPixels is null ? null : new Expectation(regionPixels, _expected?.Current, Now());
+    public void Expect(byte[]? regionPixels)
+    {
+        lock (_gate)
+        {
+            // An unchanged desktop may produce no new duplication frame. Keep its verified expectation alive.
+            if (_strict is not null && regionPixels is not null && _expected is { } old
+                && regionPixels.AsSpan().SequenceEqual(old.Current))
+            {
+                return;
+            }
+
+            _strict?.Reset();
+            _expected = regionPixels is null ? null : new Expectation(regionPixels, _expected?.Current, Now());
+        }
+    }
 
     public async Task<string?> DisturbanceAsync(double fromSeconds, double untilSeconds, CancellationToken cancellationToken)
     {
+        var target = _expected;
         var deadline = Now() + 0.5;
         while (CheckedThrough < untilSeconds && _problem is null && !_stop && Now() < deadline)
         {
@@ -89,6 +116,13 @@ internal sealed class PatchCoverWatch : IDisposable
 
         lock (_gate)
         {
+            if (_strict is not null)
+            {
+                var now = Now();
+                return _strict.Check(fromSeconds, untilSeconds, now,
+                    now <= deadline && !_stop && _problem is null && target is not null && ReferenceEquals(target, _expected));
+            }
+
             if (_open is { } open && open.Start < untilSeconds)
             {
                 return open.What;
@@ -114,12 +148,19 @@ internal sealed class PatchCoverWatch : IDisposable
         {
             if (_problem is not null || _stop)
             {
-                return Now();
+                return _strict is null ? Now() : null;
             }
 
             lock (_gate)
             {
-                if (_open is null && _checkedThrough - _clearSince >= clearSeconds)
+                if (_strict is not null)
+                {
+                    if (_strict.ClearStart(clearSeconds, Now()) is { } start)
+                    {
+                        return start;
+                    }
+                }
+                else if (_open is null && _checkedThrough - _clearSince >= clearSeconds)
                 {
                     return _clearSince;
                 }
@@ -131,13 +172,31 @@ internal sealed class PatchCoverWatch : IDisposable
         return null;
     }
 
+    internal void RequestStop() => _stop = true;
+
     public void Dispose()
     {
-        _stop = true;
-        if (_thread.IsAlive && Thread.CurrentThread != _thread)
+        RequestStop();
+        if (_strict is not null)
         {
-            _thread.Join(TimeSpan.FromSeconds(2));
+            PatchWorkers.ConfirmExit(Thread.CurrentThread == _thread, _thread.Join, 2, "desktop supervision");
+            if (_problem is not null)
+            {
+                throw new InvalidOperationException("Desktop supervision failed: " + _problem);
+            }
         }
+        else if (Thread.CurrentThread != _thread && !_thread.Join(TimeSpan.FromSeconds(2)))
+        {
+            _problem ??= "Desktop supervision did not stop.";
+        }
+    }
+
+    private void ReportFailure(Exception error)
+    {
+        if (_problem is not null) return;
+        _problem = error.Message;
+        try { _onFailure?.Invoke(error); }
+        catch (Exception notification) { _problem += " " + notification.Message; }
     }
 
     private static double Now() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
@@ -148,15 +207,13 @@ internal sealed class PatchCoverWatch : IDisposable
         {
             lock (_gate)
             {
-                return _checkedThrough;
+                return _strict?.Through ?? _checkedThrough;
             }
         }
     }
 
     private void Run()
     {
-        // Physical pixels for the pointer's position, like the window's.
-        PInvoke.SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         IDXGIFactory2? factory = null;
         IDXGIAdapter1? adapter = null;
         IDXGIOutput1? output = null;
@@ -166,6 +223,8 @@ internal sealed class PatchCoverWatch : IDisposable
         IDXGIOutputDuplication? duplication = null;
         try
         {
+            // Physical pixels for the pointer's position, like the window's.
+            PInvoke.SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             (factory, adapter, output) = FindOutput(_deviceName);
             D3D11.D3D11CreateDevice(
                 adapter,
@@ -180,7 +239,7 @@ internal sealed class PatchCoverWatch : IDisposable
                 Height = (uint)_region.Height,
                 MipLevels = 1,
                 ArraySize = 1,
-                Format = Format.B8G8R8A8_UNorm,
+                Format = CoverageFormat,
                 SampleDescription = new SampleDescription(1, 0),
                 Usage = ResourceUsage.Staging,
                 CPUAccessFlags = CpuAccessFlags.Read,
@@ -189,7 +248,7 @@ internal sealed class PatchCoverWatch : IDisposable
             // The last desktop image's verdict (null: clean), and the expectation it was judged against.
             string? image = null;
             Expectation? judgedAgainst = null;
-            var interval = (long)(IntervalSeconds * Stopwatch.Frequency);
+            var interval = _strict is null ? (long)(IntervalSeconds * Stopwatch.Frequency) : 0;
             var next = Stopwatch.GetTimestamp();
             while (!_stop)
             {
@@ -204,6 +263,11 @@ internal sealed class PatchCoverWatch : IDisposable
                 if (expected is null)
                 {
                     // Hidden: nothing to watch, and the desktop runs without duplication meanwhile.
+                    if (_strict is not null)
+                    {
+                        Thread.Sleep(20);
+                    }
+
                     duplication?.Dispose();
                     duplication = null;
                     judgedAgainst = null;
@@ -220,19 +284,23 @@ internal sealed class PatchCoverWatch : IDisposable
                     catch (SharpGenException ex) when (ex.ResultCode == Result.AccessDenied || ex.ResultCode == Vortice.DXGI.ResultCode.AccessDenied)
                     {
                         // Only the system may look at the secure desktop: a UAC prompt or the lock screen is up.
-                        Judge(Now(), "the screen showed a UAC prompt or the lock screen");
+                        Judge(Now(), "the screen showed a UAC prompt or the lock screen", expected);
+                        if (_strict is not null)
+                        {
+                            Thread.Sleep(20);
+                        }
                         continue;
                     }
                 }
 
-                var result = duplication.AcquireNextFrame(100, out var info, out var resource);
+                var result = duplication.AcquireNextFrame(_strict is null ? 100u : 16u, out var info, out var resource);
                 var now = Now();
                 if (result.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
                 {
                     // The desktop image did not change: its last verdict still holds (unless a new patch awaits one).
                     if (ReferenceEquals(judgedAgainst, expected))
                     {
-                        Judge(now, image ?? PointerOverRegion());
+                        Judge(now, image ?? PointerOverRegion(), expected);
                     }
 
                     continue;
@@ -243,12 +311,27 @@ internal sealed class PatchCoverWatch : IDisposable
                     resource?.Dispose();
                     duplication.Dispose();
                     duplication = null;
-                    Judge(now, "the screen changed (a display change, a UAC prompt or the lock screen)");
+                    judgedAgainst = null;
+                    Judge(now, "the screen changed (a display change, a UAC prompt or the lock screen)", expected);
                     continue;
                 }
 
                 try
                 {
+                    if (_strict is not null)
+                    {
+                        // Expect is set at upload, BEFORE Present. A colour can change while AcquireNextFrame
+                        // blocks. Compare this frame to the latest request, never carry an old verdict across it.
+                        var current = _expected;
+                        if (current is null || current.Since > now)
+                        {
+                            judgedAgainst = null;
+                            continue;
+                        }
+
+                        expected = current;
+                    }
+
                     if (info.LastPresentTime != 0 || !ReferenceEquals(judgedAgainst, expected))
                     {
                         if (!TryJudgeImage(resource, context!, staging, expected, now, out image))
@@ -259,29 +342,35 @@ internal sealed class PatchCoverWatch : IDisposable
                         judgedAgainst = expected;
                     }
 
-                    Judge(now, image ?? PointerOverRegion());
+                    if (_strict is not null && info.AccumulatedFrames > 1)
+                    {
+                        Judge(now, "desktop duplication skipped intervening images", expected);
+                    }
+
+                    Judge(now, image ?? PointerOverRegion(), expected);
                 }
                 finally
                 {
-                    resource.Dispose();
-                    duplication.ReleaseFrame();
+                    try { resource.Dispose(); }
+                    finally { duplication.ReleaseFrame(); }
                 }
             }
         }
-        catch (Exception ex) when (ex is SharpGenException or InvalidOperationException)
+        catch (Exception ex)
         {
-            _problem = ex.Message;
+            ReportFailure(ex);
         }
         finally
         {
-            duplication?.Dispose();
-            staging?.Dispose();
-            context?.ClearState();
-            context?.Dispose();
-            device?.Dispose();
-            output?.Dispose();
-            adapter?.Dispose();
-            factory?.Dispose();
+            PatchWorkers.Release(ReportFailure,
+                () => duplication?.Dispose(),
+                () => staging?.Dispose(),
+                () => context?.ClearState(),
+                () => context?.Dispose(),
+                () => device?.Dispose(),
+                () => output?.Dispose(),
+                () => adapter?.Dispose(),
+                () => factory?.Dispose());
         }
     }
 
@@ -291,7 +380,7 @@ internal sealed class PatchCoverWatch : IDisposable
     {
         using var texture = resource.QueryInterface<ID3D11Texture2D>();
         var description = texture.Description;
-        if (description.Format != Format.B8G8R8A8_UNorm || description.Width < _region.X + _region.Width || description.Height < _region.Y + _region.Height)
+        if (description.Format != CoverageFormat || description.Width < _region.X + _region.Width || description.Height < _region.Y + _region.Height)
         {
             verdict = "the screen changed mode";
             return true;
@@ -302,6 +391,14 @@ internal sealed class PatchCoverWatch : IDisposable
         try
         {
             var covered = Covered(mapped, expected.Current);
+            if (_strict is not null)
+            {
+                // Even one code of stale gray matters. A pre-present image simply cannot start the
+                // clean interval. It will not penalize a later reading entirely inside that interval.
+                verdict = covered == 0 ? null : "the desktop did not show the current patch exactly";
+                return true;
+            }
+
             if (covered <= MinCoveredPixels || (expected.Previous is { } previous && Covered(mapped, previous) <= MinCoveredPixels))
             {
                 verdict = null;
@@ -331,6 +428,15 @@ internal sealed class PatchCoverWatch : IDisposable
     {
         var rowBytes = _region.Width * 4;
         var source = (byte*)mapped.DataPointer;
+        if(_linear15)
+        {
+            for(int y=0;y<_region.Height;y++)
+            {
+                var row=new ReadOnlySpan<ushort>(source+y*mapped.RowPitch,rowBytes);
+                if(!LinearCoverage15.Matches(row,expected.AsSpan(y*rowBytes,rowBytes)))return 1;
+            }
+            return 0;
+        }
         long covered = 0;
         for (var y = 0; y < _region.Height; y++)
         {
@@ -338,6 +444,16 @@ internal sealed class PatchCoverWatch : IDisposable
             var wanted = new ReadOnlySpan<byte>(expected, y * rowBytes, rowBytes);
             if (actual.SequenceEqual(wanted))
             {
+                continue;
+            }
+
+            if (_strict is not null)
+            {
+                if (!CoverContinuity.SameRgb(actual, wanted))
+                {
+                    return 1;
+                }
+
                 continue;
             }
 
@@ -360,7 +476,12 @@ internal sealed class PatchCoverWatch : IDisposable
     private unsafe string? PointerOverRegion()
     {
         var info = new CURSORINFO { cbSize = (uint)sizeof(CURSORINFO) };
-        if (!PInvoke.GetCursorInfo(ref info) || (info.flags & CURSORINFO_FLAGS.CURSOR_SHOWING) == 0 || info.hCursor == default)
+        if (!PInvoke.GetCursorInfo(ref info))
+        {
+            return _strict is null ? null : "the pointer position could not be checked";
+        }
+
+        if ((info.flags & CURSORINFO_FLAGS.CURSOR_SHOWING) == 0 || info.hCursor == default)
         {
             return null;
         }
@@ -371,10 +492,20 @@ internal sealed class PatchCoverWatch : IDisposable
     }
 
     /// <summary>Records the verdict of the screen at <paramref name="at"/>: null for clean, else what disturbed it.</summary>
-    private void Judge(double at, string? what)
+    private void Judge(double at, string? what, Expectation expected)
     {
         lock (_gate)
         {
+            if (_strict is not null)
+            {
+                if (ReferenceEquals(expected, _expected))
+                {
+                    _strict.Observe(at, what);
+                }
+
+                return;
+            }
+
             if (what is null)
             {
                 if (_open is { } open)
@@ -401,7 +532,7 @@ internal sealed class PatchCoverWatch : IDisposable
         }
     }
 
-    private static (IDXGIFactory2 Factory, IDXGIAdapter1 Adapter, IDXGIOutput1 Output) FindOutput(string deviceName)
+    internal static (IDXGIFactory2 Factory, IDXGIAdapter1 Adapter, IDXGIOutput1 Output) FindOutput(string deviceName)
     {
         var factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
         for (uint a = 0; factory.EnumAdapters1(a, out var adapter).Success; a++)
@@ -424,9 +555,11 @@ internal sealed class PatchCoverWatch : IDisposable
         throw new InvalidOperationException($"No DXGI output drives {deviceName}.");
     }
 
-    private static IDXGIOutputDuplication Duplicate(IDXGIOutput1 output, ID3D11Device device)
+    private IDXGIOutputDuplication Duplicate(IDXGIOutput1 output, ID3D11Device device)
     {
         using var output5 = output.QueryInterfaceOrNull<IDXGIOutput5>();
+        if(_linear15)return output5?.DuplicateOutput1(device,[Format.R16G16B16A16_Float,Format.B8G8R8A8_UNorm])
+            ?? throw new InvalidOperationException("Cannot verify this ACM output.");
         return output5 is not null ? output5.DuplicateOutput1(device, [Format.B8G8R8A8_UNorm]) : output.DuplicateOutput(device);
     }
 
@@ -436,4 +569,85 @@ internal sealed class PatchCoverWatch : IDisposable
 
     /// <summary>A stretch of time during which something disturbed the patch.</summary>
     private sealed record Episode(double Start, double End, string What);
+}
+
+/// <summary>Only the latest uninterrupted stretch can certify a sequential read. Access under the watch lock.</summary>
+internal sealed class CoverContinuity(double refreshPeriod)
+{
+    internal const string Unavailable = "patch coverage unavailable or the patch changed";
+    private const string Gap = "desktop coverage had a gap";
+    private readonly double _gapLimit = double.IsFinite(refreshPeriod) ? Math.Clamp(3 * refreshPeriod, 0.060, 0.120) : 0.060;
+    private double _since = double.PositiveInfinity;
+    private string _why = "the current patch was not verified before the reading";
+    internal double Through { get; private set; } = double.NegativeInfinity;
+
+    internal static bool SameRgb(ReadOnlySpan<byte> actual, ReadOnlySpan<byte> target)
+    {
+        if (actual.Length != target.Length || actual.IsEmpty || actual.Length % 4 != 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < actual.Length; i += 4)
+        {
+            if (actual[i] != target[i] || actual[i + 1] != target[i + 1] || actual[i + 2] != target[i + 2])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal void Reset()
+    {
+        Through = double.NegativeInfinity;
+        _since = double.PositiveInfinity;
+        _why = "the current patch was not verified before the reading";
+    }
+
+    internal void Observe(double time, string? disturbance)
+    {
+        if (!double.IsFinite(time) || time < Through)
+        {
+            Reset();
+            return;
+        }
+
+        if (disturbance is not null)
+        {
+            _since = double.PositiveInfinity;
+            _why = disturbance;
+        }
+        else if (!double.IsFinite(_since))
+        {
+            _since = time;
+        }
+        else if (time - Through > _gapLimit)
+        {
+            _since = time;
+            _why = Gap;
+        }
+
+        Through = time;
+    }
+
+    internal string? Check(double from, double until, double now, bool available)
+    {
+        if (!available || !double.IsFinite(from) || !double.IsFinite(until) || !double.IsFinite(now)
+            || from >= until || Through > now)
+        {
+            return Unavailable;
+        }
+
+        if (Through < until || now - Through > _gapLimit)
+        {
+            return Gap;
+        }
+
+        return _since <= from ? null : _why;
+    }
+
+    internal double? ClearStart(double duration, double now) =>
+        Through - _since >= duration && now >= Through && now - Through <= _gapLimit ? _since : null;
 }

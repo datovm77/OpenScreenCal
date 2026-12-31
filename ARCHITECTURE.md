@@ -1,4 +1,10 @@
-# 架构 · V1.0
+# 软件架构
+
+## V21 实时校色
+
+[BlueTrial](src/SoftCal.App/Services/BlueTrial.cs) 复用后置 RAW 测量，比较应用内色块和桌面覆盖层。[BlueProfile](src/SoftCal.App/Services/BlueProfile.cs) 保存通过复测的模型。[MainWindow.Blue](src/SoftCal.App/MainWindow.Blue.cs) 管理显示器核对、加载、停止和移除。实时画面经 [Glass18](src/SoftCal.Windows/Patches/Glass18.cs) 在本机处理。[完整说明](docs/live-v21.md)
+
+## V1.0 工作流
 
 Windows 桌面程序通过局域网连接 Android 后置相机。两个应用共用 Remote 和 Languages。手机工程独立构建。
 

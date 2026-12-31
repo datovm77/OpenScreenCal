@@ -44,6 +44,7 @@ public enum HalftoneGeometry
 public sealed record PatchLayout(double CenterX = 0.5, double CenterY = 0.5, double Size = 0.5, DeviceRgb Surround = default);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+[JsonDerivedType(typeof(BlueNoisePatch), "blue64")]
 [JsonDerivedType(typeof(RgbCellPatch), "rgb4")]
 [JsonDerivedType(typeof(SolidPatch), "solid")]
 [JsonDerivedType(typeof(HalftonePatch), "halftone")]

@@ -1,5 +1,12 @@
 # Changelog
 
+## OpenScreenCal · V21 source
+
+- Added opt-in real-time blue-noise calibration on 8-bit SDR displays, with a phone visibility test, a two-pass comparison and a drift check.
+- Save a verified model per display. Enable it without the phone, stop it with Esc, or remove it. Closing the app stops rendering.
+- Reuse rendering state, request EcoQoS on the high-refresh worker and limit updates to reliable changed areas.
+- The existing v1.0.0 downloads still provide the MHC2 workflow. For live correction see [V21](docs/live-v21.md).
+
 ## V1.0 · 2026-12-31
 
 基于 [Alexandre Willame 的 ca13383](https://github.com/alexandrewillame/soft-color-calibrator/commit/ca1338347627152d8b062245ef78d07988f7394f) 独立开发。

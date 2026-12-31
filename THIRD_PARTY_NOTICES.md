@@ -1,5 +1,7 @@
 # Attribution and licenses
 
+The V21 renderer includes a 64 × 64 rank table derived from Christoph Peters’ blue-noise texture, dedicated to the public domain under CC0 1.0. See [source and conversion](src/SoftCal.Core/Measurement/BlueNoise64.SOURCE.md) and [license](src/SoftCal.Core/Measurement/BlueNoise64.LICENSE.txt).
+
 Soft Color Calibrator and SoftCal Camera. Copyright © 2026 Alexandre Willame. Based on [upstream ca13383](https://github.com/alexandrewillame/soft-color-calibrator/tree/ca13383). Modified 2026-12-31. See [CHANGELOG.md](CHANGELOG.md) and [GNU GPL v3](LICENSE). This independent build includes the original license and corresponding source.
 
 The following versions and licenses were checked against the restored package metadata and local license files.

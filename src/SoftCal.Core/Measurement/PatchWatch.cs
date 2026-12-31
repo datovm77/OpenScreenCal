@@ -15,3 +15,11 @@ public interface IPatchWatch
     /// stretch began; null when it was not clear within <paramref name="timeoutSeconds"/>.</summary>
     Task<double?> WaitUntilClearAsync(double clearSeconds, double timeoutSeconds, CancellationToken cancellationToken);
 }
+
+/// <summary>Optional evidence for a sequential capture. The time is the beginning
+/// of a positively observed continuous interval for this patch, in QPC seconds.
+/// Null means the presenter uses its normal timing policy.</summary>
+public interface IPatchCoverageStart
+{
+    Task<double?> FirstClearAsync(PresentedPatch patch,CancellationToken cancellationToken);
+}

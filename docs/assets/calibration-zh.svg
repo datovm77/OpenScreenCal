@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1130" height="310" viewBox="0 0 1130 310" role="img" aria-labelledby="caption">
+<title id="caption">后置主摄摆放示意和 26 色块开发实测</title>
+<defs>
+  <linearGradient id="display" x1="0" x2="1" y1="1" y2="0">
+    <stop stop-color="#244168"/><stop offset=".5" stop-color="#2b6290"/><stop offset="1" stop-color="#237e87"/>
+  </linearGradient>
+  <style>text{font-family:system-ui,'Microsoft YaHei',sans-serif;fill:#ebf3ff}.label{font-size:21px}.value{font-size:24px;font-weight:650;font-variant-numeric:tabular-nums}.note{font-size:17px;fill:#bed1e6}</style>
+</defs>
+<rect width="1130" height="310" rx="20" fill="#101e33"/>
+<rect x="54" y="35" width="366" height="203" rx="10" fill="#09101d" stroke="#90a5bc" stroke-width="3"/>
+<rect x="64" y="45" width="346" height="183" rx="4" fill="url(#display)"/>
+<path d="M30 241H444L428 252H46Z" fill="#c3d1df"/>
+<g fill="none" stroke="#99f6e4" stroke-width="2">
+<circle cx="237" cy="119" r="49" stroke-dasharray="5 6"/><circle cx="237" cy="119" r="29"/>
+<path d="M171 119H200M237 54V84M275 119H302"/>
+</g>
+<rect x="217" y="99" width="72" height="148" rx="11" stroke="#d2e6f5" stroke-width="3" fill="#122038"/>
+<rect x="223" y="105" width="60" height="136" rx="6" fill="#243c55"/>
+<circle cx="237" cy="119" r="10" fill="#101e33" stroke="#99f6e4" stroke-width="2"/>
+<circle cx="237" cy="119" r="4" fill="#2dd4bf"/>
+<text x="237" y="283" text-anchor="middle" class="note">将后置主摄对准圆心</text>
+<path d="M475 35V275" stroke="#334b66"/>
+<text x="522" y="53" class="value">暗部相对误差 · 越低越好</text>
+<text x="522" y="103" class="label">校正前</text><text x="1078" y="103" text-anchor="end" class="value">1.090</text><rect x="522" y="119" width="556" height="19" rx="6" fill="#2c4059"/><rect x="522" y="119" width="556.00" height="19" rx="6" fill="#91a4ba"/><text x="522" y="186" class="label">蓝噪声校正</text><text x="1078" y="186" text-anchor="end" class="value">0.104</text><rect x="522" y="202" width="556" height="19" rx="6" fill="#2c4059"/><rect x="522" y="202" width="53.05" height="19" rx="6" fill="#2dd4bf"/>
+<text x="522" y="273" class="note">V19 贴屏实测  ·  26 个色块  ·  Gamma 2.2  ·  RMS</text>
+</svg>

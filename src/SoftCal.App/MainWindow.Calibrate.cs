@@ -671,6 +671,10 @@ public partial class MainWindow
     {
         var busy = _calibrating is not null;
         CalibrateStartButton.IsEnabled = !busy && CameraPlaced && !BlockedHere && (Simulated || MeasuringPhone?.Capabilities is {Raw:true,ManualSensor:true});
+        BlueMeasure.Visibility=!Simulated && ContactMode?Visibility.Visible:Visibility.Collapsed;
+        BlueMeasure.Content=Local("Measure V21","V21 实时校色");
+        BlueMeasure.IsEnabled=CalibrateStartButton.IsEnabled && _desktop==null;
+        RefreshBlue();
         ReferenceTools.IsEnabled = !busy;
         InstallButton.IsEnabled = !busy && _calibration is not null;
         InstallButton.Content = Tr(Simulated ? "Save the file" : "Install…");

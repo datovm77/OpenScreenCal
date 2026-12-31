@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:lang="clr-namespace:SoftCal.Languages;assembly=SoftCal.Languages"
         xmlns:local="clr-namespace:SoftCal.App"
-        Title="Soft Color Calibrator" Width="1060" Height="740" MinWidth="860" MinHeight="580"
+        Title="OpenScreenCal" Width="1060" Height="740" MinWidth="860" MinHeight="580"
         WindowStartupLocation="CenterScreen" WindowState="Normal" Icon="Assets/logo-128.png"
         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}">
   <Window.Resources>
@@ -34,7 +34,7 @@
       </Border>
     </DataTemplate>
   </Window.Resources>
-  <Grid>
+  <Grid x:Name="BlueShell">
     <Grid.ColumnDefinitions>
       <ColumnDefinition Width="232" />
       <ColumnDefinition Width="*" />
@@ -42,7 +42,15 @@
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
+    <Border x:Name="BluePanel" Grid.Row="2" Grid.ColumnSpan="2" Visibility="Collapsed" Padding="22,10">
+      <DockPanel>
+        <Button DockPanel.Dock="Right" x:Name="BlueRemove" Click="BlueRemove_Click" Margin="10,0,0,0" />
+        <Button DockPanel.Dock="Right" x:Name="BlueToggle" Click="BlueToggle_Click" Style="{StaticResource PrimaryButton}" />
+        <TextBlock x:Name="BlueStatus" VerticalAlignment="Center" FontWeight="SemiBold" TextWrapping="Wrap" />
+      </DockPanel>
+    </Border>
 
     <!-- The demo mode says what it is on every page, and frames the whole window in red. -->
     <Border x:Name="SimulatorBanner" Grid.ColumnSpan="2" Visibility="Collapsed" Background="{DynamicResource BadSoftBrush}" Padding="22,14">
@@ -66,8 +74,8 @@
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="6,0,0,18">
           <Image Source="Assets/logo-128.png" Width="40" Height="40" RenderOptions.BitmapScalingMode="HighQuality" />
           <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-            <TextBlock Text="Soft Color" FontSize="16" FontWeight="SemiBold" />
-            <TextBlock Text="Calibrator" FontSize="13" Foreground="{DynamicResource TextDimBrush}" />
+            <TextBlock Text="OpenScreenCal" FontSize="15" FontWeight="SemiBold" />
+            <TextBlock Text="V21" FontSize="13" Foreground="{DynamicResource TextDimBrush}" />
           </StackPanel>
         </StackPanel>
         <DockPanel DockPanel.Dock="Bottom" Margin="10,14,6,0">
@@ -714,6 +722,7 @@
               <CheckBox x:Name="RemeasureCheck" Content="Measure it again first" VerticalAlignment="Center" Margin="12,0,0,0" />
             </StackPanel>
             <WrapPanel Margin="0,0,0,4">
+              <Button x:Name="BlueMeasure" Margin="0,0,10,6" Style="{StaticResource PrimaryButton}" Click="BlueMeasure_Click" Visibility="Collapsed" />
               <Button x:Name="CalibrateStartButton" Content="Create" MinWidth="100" Margin="0,0,10,6" Style="{StaticResource PrimaryButton}" Click="CalibrateStart_Click" />
               <Button x:Name="CalibrateCancelButton" Content="Cancel" MinWidth="90" Margin="0,0,20,6" IsEnabled="False" Click="CalibrateCancel_Click" />
               <Button x:Name="InstallButton" Content="Install…" MinWidth="90" Margin="0,0,10,6" IsEnabled="False" Click="Install_Click"

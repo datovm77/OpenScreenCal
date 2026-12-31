@@ -23,9 +23,9 @@ public partial class MainWindow
         ContactShortcut.Content = Local("Android · calibrate", "Android 手机 · 开始校色");
         ManualPhone.Header = Local("Enter phone address", "手动输入手机地址");
         ToneHelp.Text = Local("Gamma 2.2 · SDR · Rear RAW", "Gamma 2.2 · SDR · 后置 RAW");
-        SessionNotice.Text = Local("The original profile is restored after the trial. Keep the result only if verification passes.",
-            "试测后恢复原设置。通过复测后可确认保留，之后可随时移除。");
-        CalibrateStartButton.Content = Local("Calibrate", "开始校色");
+        SessionNotice.Text = Local("V21 uses live correction while the app runs. MHC2 can stay active after exit.",
+            "V21 在软件运行时实时校色；MHC2 通过 Windows 配置在退出后继续生效。");
+        CalibrateStartButton.Content = Local("Calibrate · MHC2", "开始校色 · MHC2");
         Gamma24.Content = "Gamma 2.4";
         CustomTone.Content = Local("Custom gamma", "自定义 Gamma");
         CustomGamma.Text = "2.2";

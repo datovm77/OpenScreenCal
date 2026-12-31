@@ -35,6 +35,7 @@ public static class ConstantLight
 
     private static double LightOf(PatchSpec patch) => patch switch
     {
+        BlueNoisePatch noise => noise.Distribution().Sum(v=>Light(v.Color)*v.Fraction),
         RgbCellPatch cell => cell.Cell.Average(Light),
         SolidPatch solid => Light(solid.Color),
         HalftonePatch halftone => (Light(halftone.On) * halftone.OnFraction) + (Light(halftone.Off) * (1 - halftone.OnFraction)),

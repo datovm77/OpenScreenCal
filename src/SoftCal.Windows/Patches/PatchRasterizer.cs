@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using SoftCal.Core.Measurement;
 
 namespace SoftCal.Windows.Patches;
@@ -69,6 +70,7 @@ public static class PatchRasterizer
 
         return patch switch
         {
+            BlueNoisePatch noise => noise.At(x-rect.X,y-rect.Y),
             RgbCellPatch cell => cell.Cell[4 * ((y - rect.Y) & 3) + ((x - rect.X) & 3)],
             SolidPatch solid => solid.Color,
             HalftonePatch halftone => IsOn(halftone, x, y) ? halftone.On : halftone.Off,
@@ -124,6 +126,56 @@ public static class PatchRasterizer
 
         var layout = patch.Layout ?? defaultLayout ?? DefaultLayout;
         var rect = Rect(layout, width, height);
+        // Preserve the scalar path for placement targets and any non-periodic geometry.
+        // Copy completed rows, including their surround. No buffers or changes to active GPU state.
+        int period = patch switch
+        {
+            SolidPatch => 1,
+            RgbCellPatch => 4,
+            BlueNoisePatch => 64,
+            HalftonePatch { Geometry: HalftoneGeometry.Bayer4x4 } => 4,
+            HalftonePatch { Geometry: HalftoneGeometry.Checkerboard or HalftoneGeometry.HorizontalLines or HalftoneGeometry.VerticalLines } => 2,
+            _ => 0,
+        };
+        if (period != 0 && BitConverter.IsLittleEndian)
+        {
+            var pixels = MemoryMarshal.Cast<byte, uint>(bgra[..checked(width * height * 4)]);
+            var surround = Pack(layout.Surround);
+            if (rect.Width <= 0 || rect.Height <= 0 || patch is SolidPatch same && same.Color == layout.Surround)
+            {
+                pixels.Fill(surround);
+                return rect;
+            }
+
+            var top = rect.Y * width;
+            var area = pixels.Slice(top, rect.Height * width);
+            pixels[..top].Fill(surround);
+            pixels[(top + area.Length)..].Fill(surround);
+            var rows = Math.Min(period, rect.Height);
+            for (int j = 0; j < rows; j++)
+            {
+                var row = area.Slice(j * width, width);
+                row[..rect.X].Fill(surround);
+                row[(rect.X + rect.Width)..].Fill(surround);
+                var inside = row.Slice(rect.X, rect.Width);
+                if (patch is SolidPatch solid)
+                {
+                    inside.Fill(Pack(solid.Color));
+                }
+                else
+                {
+                    // ColorAt anchors halftones to display coordinates but RGB and noise to the clipped patch.
+                    var count = Math.Min(period, rect.Width);
+                    for (int k = 0; k < count; k++)
+                        inside[k] = Pack(ColorAt(patch, rect, layout, rect.X + k, rect.Y + j));
+                    RepeatPixels(inside, count);
+                }
+            }
+
+            RepeatPixels(area, rows * width);
+            return rect;
+        }
+
         for (var y = 0; y < height; y++)
         {
             var row = bgra.Slice(y * width * 4, width * 4);
@@ -139,6 +191,18 @@ public static class PatchRasterizer
         }
 
         return rect;
+    }
+
+    private static uint Pack(DeviceRgb c) => 0xff000000u | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+
+    private static void RepeatPixels(Span<uint> destination, int initialized)
+    {
+        while (initialized < destination.Length)
+        {
+            var count = Math.Min(initialized, destination.Length - initialized);
+            destination[..count].CopyTo(destination[initialized..]);
+            initialized += count;
+        }
     }
 
     /// <summary>The exact fraction of "on" pixels a halftone has over a rectangle (1-px patterns over odd sizes are

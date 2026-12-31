@@ -152,6 +152,7 @@ public partial class MainWindow : Window
     /// put back what it changed (closing at once would leave that to the guardian, or leave an install half done).</summary>
     private void OnClosing(object? sender, CancelEventArgs e)
     {
+        StopBlue();
         if (Busy)
         {
             e.Cancel = true;
@@ -354,6 +355,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        RefreshBlue();
         UpdateProfileButtons();
 
         var busy = Busy;
@@ -468,7 +470,11 @@ public partial class MainWindow : Window
         if (_step == CameraIndex && ContactMode)
         {
             GoToAdvanced(CalibrateIndex);
-            if (!BlockedHere && CameraPlaced) CalibrateStart_Click(sender, e);
+            if (!BlockedHere && CameraPlaced)
+            {
+                if(!Simulated && SelectedMonitor?.AdvancedColor?.BitsPerColorChannel==8)BlueMeasure_Click(sender,e);
+                else CalibrateStart_Click(sender,e);
+            }
             return;
         }
         GoTo(_step + 1);
